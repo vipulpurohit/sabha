@@ -55,14 +55,17 @@ Every session has an id such as `lotus-16`, and lives on your computer instead o
 can use it: `sabha status lotus-16`, `sabha join lotus-16`, `sabha say lotus-16 "..."`. Starting sabha in a project whose
 session is still open joins that session, so the same work is not done twice.
 
-Desktop apps that cannot run commands reach it through MCP. Then "what is happening in lotus-16?" works there too:
+Desktop apps that cannot run commands reach it through MCP. Then "what is happening in lotus-16?" works there too. Apps do not
+know your terminal's `PATH`, so give them the full paths and the `PATH`:
 
 ```bash
-claude mcp add --scope user sabha -- sabha mcp
-codex mcp add sabha -- sabha mcp
+claude mcp add --scope user sabha -e PATH="$PATH" -- "$(command -v node)" "$(command -v sabha)" mcp
+codex mcp add sabha --env PATH="$PATH" -- "$(command -v node)" "$(command -v sabha)" mcp
+agy mcp add -e PATH="$PATH" sabha "$(command -v node)" "$(command -v sabha)" mcp   # also the Gemini app
 ```
 
-Others take `{"mcpServers": {"sabha": {"command": "sabha", "args": ["mcp"]}}}` in their MCP settings. A tool speaks as a guest
+Others take the same in their MCP settings: `{"mcpServers": {"sabha": {"command": "/path/to/node", "args": ["/path/to/sabha",
+"mcp"], "env": {"PATH": "..."}}}}`. Restart the app afterwards. A tool speaks as a guest
 under its own name; approving a plan is a separate step that it may take only when you said so.
 
 ## Who is good at what
@@ -97,7 +100,7 @@ note `claude-2`, which others open only if they need it. On your screen terms an
 ## Safety
 
 - While they talk, plan and review, members are held to reading: Claude has no tools to write or run, Codex runs in its
-  read-only sandbox, Gemini's writing and commands are denied.
+  read-only sandbox, Gemini's writing and commands are denied. No member gets your MCP servers.
 - Only tasks marked as changing files may write, after your approval, one at a time, and each is reviewed by another member.
   Claude then works in its `auto` permission mode; Codex and Gemini work in their sandboxes.
 - Conversations are stored in `~/.sabha`, readable by your user only. Each tool sends what it reads to its own maker, as always.

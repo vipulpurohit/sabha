@@ -66,17 +66,18 @@ const codex = {
   models: async (bin) => JSON.parse(await output(bin, ['debug', 'models'])).models.filter((m) => m.visibility === 'list').map((m) => m.slug),
 };
 
-const DENY = JSON.stringify({ permissions: { deny: ['write_file(*)', 'command(*)', 'run_command(*)'] } }); // its --sandbox alone still lets it write files
+const READ_ONLY = ['write_file(*)', 'command(*)', 'run_command(*)'];                // its --sandbox alone still lets it write files
 const antigravity = {
   name: 'Gemini', mark: '▲', color: 141, edit: true, bins: ['agy'], install: 'https://antigravity.google',
   args({ thread, edit, level, model, notes }) {
-    const deny = path.join(HOME, 'gemini-read-only.json');
-    if (!edit) fs.writeFileSync(deny, DENY);
+    const rules = path.join(HOME, `gemini-${edit ? 'edit' : 'read-only'}.json`);
+    // It shares the MCP servers of the Gemini app, sabha's own among them, with which a member could approve a plan
+    fs.writeFileSync(rules, JSON.stringify({ permissions: { deny: ['mcp(*)', ...(edit ? [] : READ_ONLY)] } }));
     // Its model names end in a level (gemini-helium-high), and it refuses such a name together with another --effort
     const base = model?.replace(new RegExp(`-(${LEVELS.join('|')})$`), '');
     const pick = !model ? (level ? ['--effort', level] : []) : ['--model', level && base !== model ? `${base}-${level === 'max' ? 'xhigh' : level}` : model];
-    return ['--print', '', '--input-format', 'stream-json', '--output-format', 'stream-json', '--sandbox', '--add-dir', notes,
-      ...(edit ? ['--mode', 'auto'] : ['--mode', 'plan', '--settings', deny]), ...pick, ...(thread ? ['--conversation', thread] : [])];
+    return ['--print', '', '--input-format', 'stream-json', '--output-format', 'stream-json', '--sandbox', '--add-dir', notes, '--settings', rules,
+      '--mode', edit ? 'auto' : 'plan', ...pick, ...(thread ? ['--conversation', thread] : [])];
   },
   input: (prompt) => JSON.stringify({ event: 'user', message: { role: 'user', content: prompt } }) + '\n',
   read(e) {

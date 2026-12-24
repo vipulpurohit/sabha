@@ -71,6 +71,7 @@ describe('sabha', { concurrency: 4 }, () => {
     assert.deepEqual(verbs(log, 'REVIEW').map((r) => [r.by, r.ok]), [['gemini', false], ['gemini', true]]);
     assert.ok(log.findIndex((e) => e.verb === 'DONE' && e.who === 'gemini') > log.findLastIndex((e) => e.verb === 'REVIEW'), '#2 waits for the review of #1');
     assert.ok(verbs(log, 'RATE').every((r) => r.who !== r.to));
+    assert.ok(c.calls().filter((x) => x.me === 'gemini').every((x) => fs.readFileSync(x.args[x.args.indexOf('--settings') + 1], 'utf8').includes('mcp(*)')), 'no MCP tools for a member');
     const claude = c.calls().filter((x) => x.me === 'claude');
     assert.equal(new Set(claude.map((x) => x.own)).size, 1, 'a member keeps one conversation');
     assert.equal(claude.filter((x) => x.input.includes('LANGUAGE (Sutra)')).length, 1, 'and is told the rules once');
