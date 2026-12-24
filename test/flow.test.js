@@ -172,4 +172,10 @@ describe('sabha', { concurrency: 4 }, () => {
     const c = computer(['claude'], { SABHA_MEMBER: 'claude' });
     assert.match((await c.run('say', 'lotus-42', 'ok')).err, /only the person/);
   });
+
+  test('a background team can never start another session', async () => {
+    const c = computer(['claude'], { SABHA_RUNNER: 'lotus-42' });
+    assert.match((await c.run('B:/~BUN/root/sabha.exe', '__work', 'lotus-42')).err, /cannot start sessions/);
+    assert.deepEqual(c.ids(), []);
+  });
 });

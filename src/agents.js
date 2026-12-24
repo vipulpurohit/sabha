@@ -196,7 +196,7 @@ function once(member, prompt, { thread, edit = false, cwd, notes, session, onDoi
     const shell = WIN && /\.(cmd|bat)$/i.test(member.bin);
     const quote = (a) => (/[^\w.:/\\@=,-]/.test(a) || !a ? `"${a.replace(/"/g, '""')}"` : a);
     const child = spawn(shell ? `"${member.bin}"` : member.bin, shell ? args.map(quote) : args, {
-      cwd, shell, detached: !WIN, windowsHide: true, env: { ...process.env, SABHA_MEMBER: member.id, SABHA_IN: session },
+      cwd, shell, detached: !WIN, windowsHide: true, env: { ...process.env, SABHA_MEMBER: member.id, SABHA_IN: session, SABHA_RUNNER: undefined },
     });
     const got = { thread, model: member.model };
     let raw = '', errors = '', rest = '', stopped = '';

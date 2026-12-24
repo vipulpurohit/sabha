@@ -12,7 +12,7 @@ jobs:
           - { os: macos-latest, file: sabha-mac-arm64 }
           - { os: windows-latest, file: sabha-windows-x64.exe }
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 15
+    timeout-minutes: 5
     steps:
       - uses: actions/checkout@v5
       - uses: actions/setup-node@v5
@@ -21,6 +21,13 @@ jobs:
       - run: bun build bin/sabha.js --compile --outfile dist/${{ matrix.file }}
       - run: npm test
         env: { SABHA_PROGRAM: "dist/${{ matrix.file }}" }
-      - shell: bash
-        run: gh release create "$GITHUB_REF_NAME" --generate-notes || true; gh release upload "$GITHUB_REF_NAME" "dist/${{ matrix.file }}" --clobber
+      - uses: actions/upload-artifact@v4
+        with: { name: "${{ matrix.file }}", path: "dist/${{ matrix.file }}" }
+  publish:                                          # only when every system passed
+    needs: build
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with: { path: dist, merge-multiple: true }
+      - run: gh release create "$GITHUB_REF_NAME" dist/* --generate-notes --repo "$GITHUB_REPOSITORY"
         env: { GH_TOKEN: "${{ github.token }}" }

@@ -32,8 +32,8 @@ export function faces(s, cfg = config()) {
 export async function start(id) {
   if (running(id)) return;
   const log = fs.openSync(dir(id, 'runner.log'), 'a');
-  const script = /\$bunfs|~BUN/.test(import.meta.url) ? [] : [process.argv[1]]; // a single-file build is its own script
-  spawn(process.execPath, [...script, '__work', id], { cwd: HOME, detached: true, windowsHide: true, stdio: ['ignore', log, log] }).unref();
+  const script = /\$bunfs|~BUN/.test(process.argv[1]) ? [] : [process.argv[1]]; // a single-file build is its own script
+  spawn(process.execPath, [...script, '__work', id], { cwd: HOME, env: { ...process.env, SABHA_RUNNER: id }, detached: true, windowsHide: true, stdio: ['ignore', log, log] }).unref();
   fs.closeSync(log);
   const last = read(id).length;
   for (let i = 0; i < 100; i++) {

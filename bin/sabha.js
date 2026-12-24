@@ -174,6 +174,7 @@ async function main() {
   if (flags.help || command === 'help') return say_(USAGE);
   if (flags.version) return say_(pkg.version);
   if (command === '__work') return work(rest[0]);
+  if (process.env.SABHA_RUNNER) throw new Error('A background team cannot start sessions'); // or one mistake here could start teams without end
   if (process.env.SABHA_MEMBER && !['status', 'show', 'ls'].includes(command)) throw new Error('You are a member of a sabha session. Speak in your reply; only the person starts, approves or changes sessions.');
   fs.mkdirSync(HOME, { recursive: true, mode: 0o700 });
   switch (command) {
