@@ -17,7 +17,7 @@ function doing(tool, input = {}) {
   const t = tool.toLowerCase();
   const target = input.file_path ?? input.Path ?? input.path ?? input.AbsolutePath;
   if (/bash|command|shell/.test(t)) return `runs ${short(input.command ?? input.CommandLine)}`;
-  if (/search_web|websearch|web_search/.test(t)) return `searches the web: ${short(input.query)}`;
+  if (/search_web|websearch|web_search/.test(t)) return `searches the web${input.query ? `: ${short(input.query)}` : ''}`;
   if (/fetch|url|browser/.test(t)) return `reads ${short(input.url ?? input.Url ?? 'a web page')}`;
   if (/write|edit|replace/.test(t)) return `edits ${file(target)}`;
   if (/read|view/.test(t)) return `reads ${file(target)}`;
@@ -52,6 +52,7 @@ const codex = {
     if (e.type === 'thread.started') return { thread: e.thread_id };
     if (e.type === 'turn.failed' || e.type === 'error') return { error: e.error?.message ?? e.message ?? JSON.stringify(e) };
     if (e.type === 'item.completed' && e.item.type === 'agent_message') return { text: e.item.text };
+    if (e.type === 'item.completed' && e.item.type === 'web_search') return { doing: doing('web_search', e.item) }; // only now it says what it looked for
     if (e.type !== 'item.started') return {};
     if (e.item.type === 'command_execution') return { doing: `runs ${short(e.item.command.replace(/^\S*sh -lc ['"]?/, ''))}` };
     if (e.item.type === 'web_search') return { doing: doing('web_search', e.item) };

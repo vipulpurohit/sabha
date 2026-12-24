@@ -2,7 +2,7 @@
 // Everything is read back from the log, so a session that was stopped, or whose runner died, goes on where it was.
 import { available, run, team } from './agents.js';
 import { exactNames, KINDS, kindOf, mine, record, results, shared, table } from './scores.js';
-import { config, dir, HOME, lock, post, read, unlock, writeLive, writeNote } from './store.js';
+import { config, diary, dir, HOME, lock, post, read, unlock, writeLive, writeNote } from './store.js';
 import { definition, GRAMMAR, parse, write } from './sutra.js';
 
 const WAVES = 6;                    // how often the lead may hand out more work for one request
@@ -20,7 +20,7 @@ export const SETTINGS = {
 
 /** Where a session stands, from its log. */
 export function fold(events) {
-  const s = { step: 'wait', stepAt: 0, round: 0, wave: 0, set: {}, lead: null, tasks: new Map(), threads: {}, seen: {}, turns: {}, heard: 0, defs: {}, said: [] };
+  const s = { step: 'wait', stepAt: 0, round: 0, wave: 0, set: {}, lead: null, tasks: new Map(), threads: {}, seen: {}, turns: {}, spoke: {}, out: {}, heard: 0, defs: {}, said: [] };
   for (const e of events) {
     if (e.verb === 'START') Object.assign(s, { cwd: e.cwd, root: e.root, at: e.at });
     else if (e.verb === 'STEP') {
@@ -30,9 +30,12 @@ export function fold(events) {
     } else if (e.verb === 'TURN') {
       s.threads[e.agent] = e.thread;
       s.seen[e.agent] = e.seen;
+      s.spoke[e.agent] = e.n;
+      delete s.out[e.agent];
       s.turns[e.agent] = (s.turns[e.agent] ?? 0) + 1;
       if (s.step === 'plan' && e.agent === s.lead) s.heard = Math.max(s.heard, e.seen); // the lead has read what the person said
-    } else if (e.verb === 'HEARD') s.heard = e.upto;
+    } else if (e.verb === 'OUT') s.out[e.agent] = e.text;
+    else if (e.verb === 'HEARD') s.heard = e.upto;
     else if (e.verb === 'SET') {
       s.set[e.key] = e.value;
       if (e.key === 'lead') s.lead = e.value === 'vote' ? null : e.value;
@@ -151,6 +154,7 @@ export async function work(id) {
         await session(id, abort.signal, ears);
       } catch (e) {
         post(id, { who: 'sabha', verb: 'ERROR', text: `Something went wrong inside sabha: ${e.message}` });
+        diary(id, 'sabha', `ERROR ${e.stack}`);
         throw e;
       } finally {
         writeLive(id, {});
@@ -180,7 +184,10 @@ async function session(id, signal, ears) {
     members = team(setting(s, 'team', cfg), clis);
     return s;
   };
-  const step = (name, more = {}) => post(id, { who: 'sabha', verb: 'STEP', step: name, ...more });
+  const step = (name, more = {}) => {
+    diary(id, 'sabha', `step: ${name}`);
+    post(id, { who: 'sabha', verb: 'STEP', step: name, ...more });
+  };
   const tell = (verb, text, more = {}) => post(id, { who: 'sabha', verb, text, ...more });
   const fit = () => [...members.values()].filter((m) => !out.has(m.id));
   const mean = (m) => results(m, tab, names)?.mean ?? 0;
@@ -202,7 +209,7 @@ async function session(id, signal, ears) {
   }
 
   /** The lines it said, or null when it could not answer. */
-  async function speak(member, stepText, { edit = false, allowed = TALK, fallback = 'IDEA', shape = (l) => l, about }) {
+  async function speak(member, stepText, { edit = false, allowed = TALK, fallback = 'IDEA', shape = (l) => l, about, task }) {
     let carry;                                                              // set while a turn is taken up again
     for (;;) {
       if (signal.aborted || out.has(member.id)) return null;
@@ -217,11 +224,16 @@ async function session(id, signal, ears) {
       const since = Date.now();
       const own = new AbortController();
       turns.set(member.id, { upto: events.at(-1).n, interrupt: () => own.abort() });
-      live[member.id] = { since, doing: carry?.seen ? 'reads your message' : 'thinks' };
-      writeLive(id, live);
+      const now = (doing) => {
+        if (live[member.id]?.doing === doing) return;
+        live[member.id] = { since, doing, task };
+        writeLive(id, live);
+        diary(id, member.id, `${task ? `#${task} ` : ''}${doing}`);
+      };
+      now(carry?.seen ? 'reads your message' : 'thinks');
       try {
         const got = await run(member, prompt, { thread, edit, cwd: s.cwd, notes: dir(id, 'notes'), session: id, signal: AbortSignal.any([signal, own.signal]),
-          onDoing: (doing) => { live[member.id] = { since, doing }; writeLive(id, live); } });
+          onDoing: now });
         const reply = parse(got.text, allowed, fallback);
         const lines = shape(reply.lines);
         post(id, { who: 'sabha', verb: 'TURN', agent: member.id, thread: got.thread, seen: events.at(-1).n, cli: member.cli, asked: member.model, model: got.model, level: member.level, ...(about ? { aside: true } : {}) });
@@ -231,8 +243,10 @@ async function session(id, signal, ears) {
           (lines.find((l) => ['DONE', 'SAY'].includes(l.verb)) ?? lines.at(-1)).see = see;
         }
         for (const l of lines) post(id, { who: member.id, ...l });
+        diary(id, member.id, `answered after ${Math.round((Date.now() - since) / 1000)} s`);
         return lines;
       } catch (e) {
+        diary(id, member.id, signal.aborted ? 'stopped by you' : own.signal.aborted ? 'interrupted by your message' : `ERROR after ${Math.round((Date.now() - since) / 1000)} s: ${e.message}`);
         if (signal.aborted) return null;
         if (own.signal.aborted) {
           carry = { thread: e.thread, seen: e.thread ? events.at(-1).n : 0 };
@@ -243,7 +257,7 @@ async function session(id, signal, ears) {
           continue;
         }
         out.add(member.id);
-        tell('OUT', `${member.name} is out for now: ${e.message}`);
+        tell('OUT', `${member.name} is out for now: ${e.message}`, { agent: member.id });
         return null;
       } finally {
         turns.delete(member.id);
@@ -323,19 +337,19 @@ If it changes your work or a colleague's, say to them what changes. Change no fi
           t = { ...t, to: next.id };
           who = next;
         }
-        lines = await turn(who, taskStep(t), { edit: t.edit, allowed: ['DONE', 'STUCK', 'FACT', 'ASK', 'DEF'], fallback: 'DONE', shape: report(t) });
+        lines = await turn(who, taskStep(t), { edit: t.edit, allowed: ['DONE', 'STUCK', 'FACT', 'ASK', 'DEF'], fallback: 'DONE', shape: report(t), task: t.id });
       }
       if (!lines || lines.some((l) => l.verb === 'STUCK') || !(t.edit || t.review)) return;
       for (let round = 1; round <= REVIEWS; round++) {
         const others = fit().filter((m) => m.id !== who.id);
         const judge = others.find((m) => m.id === t.review) ?? best(others);
-        const verdict = judge && await turn(judge, reviewStep(t, who.id), { allowed: ['OK', 'FIX', 'FACT', 'DEF'], fallback: 'FACT',
+        const verdict = judge && await turn(judge, reviewStep(t, who.id), { allowed: ['OK', 'FIX', 'FACT', 'DEF'], fallback: 'FACT', task: t.id,
           shape: (ls) => ls.map((l) => (['OK', 'FIX'].includes(l.verb) ? { ...l, task: t.id } : l)) });
         const found = verdict?.filter((l) => l.verb === 'FIX').length;
         if (!verdict || (!found && !verdict.some((l) => l.verb === 'OK'))) return;
         post(id, { who: 'sabha', verb: 'REVIEW', task: t.id, by: judge.id, ok: !found, found });
         if (!found || round === REVIEWS) return;
-        if (!await turn(who, fixStep(t, judge.id), { edit: t.edit, allowed: ['DONE', 'STUCK', 'NO', 'FACT', 'DEF'], fallback: 'DONE', shape: report(t) })) return;
+        if (!await turn(who, fixStep(t, judge.id), { edit: t.edit, allowed: ['DONE', 'STUCK', 'NO', 'FACT', 'DEF'], fallback: 'DONE', shape: report(t), task: t.id })) return;
       }
     } finally {
       release();

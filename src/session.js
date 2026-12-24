@@ -7,6 +7,7 @@ import { fold, setting } from './team.js';
 import { write } from './sutra.js';
 
 const YES = /^(ok(ay)?|y(es)?|approved?|go( ahead)?|start|haan?|theek hai)[.! ]*$/i;
+const STOP = /^(stop|ruko)( (all|everything|everyone|now))?[.! ]*$/i;
 export const STEPS = { open: 'First thoughts', cross: 'Cross-questions', plan: 'The lead decides', gate: 'Waiting for your approval', work: 'Work', score: 'Scores', wait: 'Your turn' };
 
 export function stand(id) {
@@ -43,13 +44,15 @@ export async function start(id) {
   throw new Error(`The team did not start. ${fs.readFileSync(dir(id, 'runner.log'), 'utf8').trim().split('\n').slice(-3).join(' ')}`);
 }
 
-/** Says something in a session. At the plan, "ok" from the person approves it. */
+/** Says something in a session. At the plan, "ok" from the person approves it; "stop" stops the work, and gives false if there is none. */
 export async function say(id, text, who = 'you') {
+  if (who === 'you' && STOP.test(text.trim())) return stop(id);
   const s = stand(id);
   if (who === 'you' && s.step === 'gate' && YES.test(text.trim())) return approve(id);
   const to = /^@([\w-]+)[\s,:]+/.exec(text);
-  const member = to && faces(s).has(to[1].toLowerCase());
-  post(id, { who, person: true, verb: 'MSG', ...(member ? { to: to[1].toLowerCase(), text: text.slice(to[0].length) } : { text }) });
+  const name = to?.[1].toLowerCase();
+  const known = name === 'all' || (name && faces(s).has(name));
+  post(id, { who, person: true, verb: 'MSG', ...(known && name !== 'all' ? { to: name } : {}), text: known ? text.slice(to[0].length) : text });
   await start(id);
 }
 

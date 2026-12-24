@@ -77,6 +77,13 @@ export function readNote(id, name) {
   return fs.readFileSync(file, 'utf8');
 }
 
+/** Who did what when: for the person, and for finding out what went wrong. */
+export function diary(id, who, what) {
+  fs.appendFileSync(dir(id, 'activity.log'), `${new Date().toLocaleString('sv')}  ${who.padEnd(9)} ${what}\n`);
+}
+
+export const readDiary = (id) => (fs.existsSync(dir(id, 'activity.log')) ? fs.readFileSync(dir(id, 'activity.log'), 'utf8').trimEnd() : `Nothing is logged in ${id} yet. The log starts when the team next begins to work.`);
+
 /** What each member is doing this second. Only the runner writes it. */
 export function writeLive(id, live) {
   fs.writeFileSync(dir(id, 'live.json.new'), JSON.stringify(live));

@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { parseMember, team } from '../src/agents.js';
+import { expand, take } from '../src/input.js';
 import { rows, score, table } from '../src/scores.js';
 import { parse, write } from '../src/sutra.js';
 
@@ -32,4 +33,15 @@ test('scores come from the exact model, and the person counts most', () => {
     { verb: 'STEP', step: 'open', goal: true }, { verb: 'RATE', who: 'a', to: 'b', score: 3 }, { verb: 'RATE', who: 'you', person: true, to: 'all', score: 2 }]);
   assert.deepEqual(got.map((r) => [r.kind, r.model, r.level, r.passed, score(r)]), [['code', 'm1', 'high', false, 5], ['talk', 'm2', 'default', undefined, 2]]);
   assert.deepEqual(table(got).map((m) => [m.key, m.mean, m.edits, m.passed]), [['a/m1@high', 5, 1, 0], ['b/m2@default', 2, 0, 0]]);
+});
+
+test('a paste is one message, however it arrives', () => {
+  assert.equal(take('hi\r'), 'hi\r', 'typed keys pass at once');
+  assert.equal(take('\x1b[A'), '\x1b[A', 'so do arrows');
+  const typed = ['see \x1b[20', '0~- one\r\n- two\x1b', '[A\r\t- three\r\x1b[201', '~ ok\r'].map(take).join('');
+  assert.equal(typed, 'see [paste 1: 3 lines]  ok\r', 'one line with one Enter');
+  assert.equal(expand(typed.trim()), 'see - one\n- two[A\n  - three  ok');
+  assert.equal(take('\x1b[200~a word\x1b[201~'), 'a word', 'a short paste stays readable');
+  assert.equal(take(`\x1b[200~${'x'.repeat(300)}\x1b[201~`), '[paste 2: 300 characters] ');
+  assert.equal(expand('[paste 9: 2 lines]'), '[paste 9: 2 lines]', 'typed by hand it means nothing');
 });

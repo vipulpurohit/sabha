@@ -128,11 +128,16 @@ describe('sabha', { concurrency: 4 }, () => {
     const running = c.run('do the slow job', '--lead', 'codex', '--yes', '--rounds', '0');
     await c.until(() => c.calls().some((x) => x.input.includes('YOUR TASK')), 'the slow task');
     const [id] = c.ids();
-    await c.run('stop', id);
+    assert.match((await c.run('log', id)).out, /codex +#1 thinks|claude +#1 thinks/, 'the log names who works on what');
+    await c.run('say', id, 'Stop all');
     await running;
+    assert.equal(verbs(c.log(), 'MSG').length, 1, '"stop" is no message to discuss');
     await c.until(() => !fs.existsSync(path.join(c.root, 'home', 'sessions', id, 'lock')), 'the runner to end');
     assert.match((await c.run('status', id)).out, /stopped at: Work/);
-    await c.run('say', id, 'go on, use tabs');
+    assert.match((await c.run('say', id, 'stop')).out, /Nothing is running/);
+    assert.match((await c.run('log', id)).out, /stopped by you/);
+    await c.run('say', id, '@all go on, use tabs');
+    assert.deepEqual(verbs(c.log(), 'MSG').map((e) => [e.to, e.text]).at(-1), [undefined, 'go on, use tabs']);
     await c.until(() => verbs(c.log(), 'SAY').length, 'the result');
   });
 

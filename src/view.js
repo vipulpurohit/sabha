@@ -1,6 +1,7 @@
 // What the person sees: one coloured line per thought, and at the bottom who is doing what right now. Detail stays in notes.
 import readline from 'node:readline';
-import { config, post, read, readLive, readNote } from './store.js';
+import { close, expand, open } from './input.js';
+import { config, post, read, readDiary, readLive, readNote } from './store.js';
 import { clock, faces, phase, rate, say, stand, start, status, STEPS, stop } from './session.js';
 import { definition, VERBS } from './sutra.js';
 import { checkSetting } from './team.js';
@@ -45,7 +46,11 @@ const line = (title) => dim(`── ${title} ${'─'.repeat(Math.max(0, Math.min
 export function render(e, { id, members, events, defs }) {
   const plainWords = (t) => t.replace(/\$[\w-]+/g, (w) => defs[w] ?? w).replace(/\^(\d+)/g, (_, n) => ((o) => (o ? `(${members.get(o.who)?.name ?? o.who})` : ''))(events[n - 1]));
   const row = (who, verb, text, more = '') => wrap(`${plainWords(text)}${more}`, ' '.repeat(24), pad(who, 13) + pad(dim(verb), 11));
-  if (e.verb === 'MSG') return [...(e.n > 2 ? [''] : []), ...`${e.to ? `→ ${members.get(e.to)?.name ?? e.to}: ` : ''}${e.text}`.split('\n').flatMap((t, i) => wrap(t, ' '.repeat(13), i ? ' '.repeat(13) : pad(e.who === 'you' ? bold(face('you', members)) : face(e.who, members), 13))), ''];
+  if (e.verb === 'MSG') {
+    const name = e.who === 'you' ? bold(face('you', members)) : face(e.who, members);
+    const said = `${e.to ? `→ ${members.get(e.to)?.name ?? e.to}: ` : ''}${e.text}`.split('\n').filter((t) => t.trim()).flatMap((t, i) => wrap(t.trim(), ' '.repeat(13), i ? ' '.repeat(13) : pad(name, 13)));
+    return [...(e.n > 2 ? [''] : []), ...(said.length > 5 ? [...said.slice(0, 4), dim(`${' '.repeat(13)}… ${said.length - 4} more lines, all sent`)] : said), ''];
+  }
   if (e.verb === 'STEP') return e.step === 'wait' ? [] : e.step === 'gate' ? ['', bold('Approve this plan?') + ' Type ok to start, or say what should change.'] : ['', line(STEPS[e.step])];
   if (e.verb === 'APPROVE') return wrap('approved the plan', '', `${face('you', members)} `);
   if (e.verb === 'STOP') return wrap('stopped the work', '', `${face('you', members)} `);
@@ -81,7 +86,8 @@ export function header(s, members) {
 
 const HELP = `  Write to the team at any time; it reaches members at work at once. @codex (Tab completes) speaks to one. "ok" approves a plan.
   /show claude-2      the full text behind a line     /status        where things stand
-  /set lead=gemini    lead, team, rounds, talk, auto, score, wishes (or just say it to the team)
+  /log                who did what when          /set lead=gemini
+                      also settable: lead, team, rounds, talk, auto, score, wishes (or just say it to the team)
   /rate 4  /rate 2 #1  score the result or one task   /stop          stop the work
   /quit or Ctrl-C     leave; the work goes on`;
 
@@ -90,15 +96,27 @@ export async function attach(id) {
   const tty = process.stdout.isTTY && process.stdin.isTTY;
   const members = () => faces(stand(id));
   let shown = 0, drawn = 0, entered = 0, busy = false, blank = false, left, tick = 0;
-  const rl = tty ? readline.createInterface({ input: process.stdin, output: process.stdout, prompt: ink(YOU)('› '),
-    completer: (l) => { const m = /@[\w-]*$/.exec(l); return m ? [[...members().keys()].map((k) => `@${k} `).filter((k) => k.startsWith(m[0])), m[0]] : [[], l]; } }) : null;
+  const rl = tty ? readline.createInterface({ input: open(), output: process.stdout, terminal: true, prompt: ink(YOU)('› '),
+    completer: (l) => { const m = /@[\w-]*$/.exec(l); return m ? [['all', ...members().keys()].map((k) => `@${k} `).filter((k) => k.startsWith(m[0])), m[0]] : [[], l]; } }) : null;
   const out = (s) => process.stdout.write(s);
   const cut = (s) => ((w) => { let r = '', n = 0; for (const part of s.split(/(\x1b\[[\d;]*m)/)) { if (part.startsWith('\x1b')) r += part; else for (const c of part) if (n + wide(c) <= w) { r += c; n += wide(c); } } return r; })((process.stdout.columns || 80) - 1);
 
   const bottom = (s, faces_) => {
-    const live = Object.entries(readLive(id));
+    const live = readLive(id);
     const spin = '⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏'[tick % 10];
-    return [...live.map(([m, l]) => `${ink(faces_.get(m)?.color ?? 250)(spin)} ${face(m, faces_)} ${dim(`${clock(l.since)}  ${l.doing}`)}`), dim(`${id} · ${phase(s)} · /help`)].map(cut);
+    const tasks = [...s.tasks.values()].filter((t) => t.status !== 'dropped');
+    const rest = (m) => {
+      const next = tasks.find((t) => t.to === m && t.status === 'todo');
+      const before = next?.after.filter((a) => s.tasks.get(a)?.status === 'todo').map((a) => `#${a}`);
+      if (s.out[m]) return s.out[m].replace(/^.*? is out for now/, 'out');
+      if (!s.running) return 'idle';
+      if (next) return `next #${next.id}${before.length ? `, waits for ${before.join(', ')}` : ''}`;
+      return s.spoke[m] > s.stepAt ? 'done with this step' : 'idle';
+    };
+    // one line for every member, always, so that it is plain who works and who does not
+    return [...[...faces_.keys()].map((m) => (live[m] ? `${ink(faces_.get(m).color)(spin)} ${pad(face(m, faces_), 13)}${clock(live[m].since)}  ${live[m].task ? `#${live[m].task} ` : ''}${live[m].doing}`
+      : dim(`${s.out[m] ? '✗' : '·'} ${pad(`${faces_.get(m).mark} ${faces_.get(m).name}`, 13)}${rest(m)}`))),
+    dim(`${id} · ${phase(s)}${s.running && tasks.length ? ` · ${tasks.filter((t) => t.status === 'done').length} of ${tasks.length} tasks done` : ''} · /help`)].map(cut);
   };
   const erase = () => {
     if (!drawn) return;
@@ -137,6 +155,7 @@ export async function attach(id) {
     const arg = rest.join(' ');
     if (name === 'help') return HELP.split('\n');
     if (name === 'show') return readNote(id, arg).trimEnd().split('\n').map((l) => `  ${l}`);
+    if (name === 'log') return readDiary(id).split('\n').slice(-30).map((l) => `  ${l}`);
     if (name === 'status') return status(id).split('\n').map((l) => `  ${l}`);
     if (name === 'rate') return rate(id, rest[0], rest[1]?.replace('#', '')), [];
     if (name === 'stop') return stop(id) ? [] : ['  Nothing is running.'];
@@ -171,12 +190,13 @@ export async function attach(id) {
   process.stdout.on('resize', () => { erase(); draw(); });
   rl.on('line', async (text) => {
     entered = Math.floor((2 + wide(text)) / (process.stdout.columns || 80)) + 1;
+    text = expand(text);
     if (!text.trim()) return draw();
     busy = true;
     let lines = [];
     try {
       if (text.startsWith('/')) lines = await command(text.trim());
-      else await say(id, text.trim());
+      else if (await say(id, text.trim()) === false) lines = ['  Nothing is running.'];
     } catch (e) {
       lines = [ink(179)(`  ${e.message}`)];
     }
@@ -187,6 +207,7 @@ export async function attach(id) {
   clearInterval(timer);
   erase();
   rl.close();
+  close();
   const s = stand(id);
   out(`${s.running ? `The team goes on without you. Stop it: sabha stop ${id}\n` : ''}Come back, from any terminal: ${bold(`sabha join ${id}`)}\n`);
 }

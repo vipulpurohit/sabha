@@ -41,11 +41,15 @@ and also a sonnet, no gemini") or press Enter: everybody takes part and they vot
 |---|---|
 | just type | everybody at work stops, reads it and goes on with it in mind; then the lead adjusts the plan |
 | `@codex why?` | the same for one member; one that is idle answers at once |
+| paste a long text | it stays one message, shown as `[paste 1: 18 lines]` until you press Enter |
 | `ok` | approves the plan. Nothing in your project changes before that, unless you started with `--yes` |
 | `/show claude-2` | the full text behind a line |
 | `/set lead=gemini` | also `team`, `rounds`, `talk`, `auto`, `score`, `wishes`; or just tell the team |
 | `/rate 4`, `/rate 2 #1` | your score for the result or for one task |
-| `/stop`, `/quit` | stop the work; or leave and let it go on |
+| `/log` | who did what when, with every error; in full: `sabha log lotus-16` |
+| `/stop`, `/quit` | stop the work (or just type `stop`); or leave and let it go on |
+
+Below the talk, every member has a line of its own: what it does right now and for how long, or what it waits for.
 
 `sabha help` lists everything, also the exact form for scripts: `sabha --team claude/opus@high,codex@max --lead codex "..."`.
 
