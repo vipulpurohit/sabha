@@ -9,7 +9,7 @@ if (me === 'gemini') input = JSON.parse(input).message.content;
 const flag = (name) => (args.includes(name) ? args[args.indexOf(name) + 1] : undefined);
 const thread = me === 'claude' ? flag('--resume') : me === 'gemini' ? flag('--conversation') : args[1] === 'resume' ? args.at(-2) : undefined;
 const mayWrite = args.includes('auto') || args.includes('sandbox_mode=workspace-write');
-const own = thread ?? `${me}-${process.pid}`;
+const own = thread ?? `${me}-${crypto.randomUUID()}`;                        // not the process number: Windows gives the same one out again
 fs.appendFileSync(path.join(dir, 'calls.jsonl'), JSON.stringify({ me, thread, own, mayWrite, args, input }) + '\n');
 
 const calls = fs.readFileSync(path.join(dir, 'calls.jsonl'), 'utf8').trim().split('\n').map((l) => JSON.parse(l)).filter((c) => c.own === own).map((c) => c.input);
