@@ -38,7 +38,7 @@ export function fold(events) {
       if (e.step === 'plan') s.asked = null;
       if (e.step === 'wait') s.approved = false;
     } else if (e.verb === 'TURN') {
-      s.threads[e.agent] = e.thread;
+      s.threads[e.agent + (e.apart ? ' apart' : '')] = { id: e.thread, seen: e.seen };
       s.aside = e.aside ? e.agent : null;
       s.seen[e.agent] = e.seen;
       s.spoke[e.agent] = e.n;
@@ -97,6 +97,8 @@ be candid, and agree only when you mean it. No role is fixed: who does what is d
 TEAM
 ${[...members.values()].map((m) => describe(m, tab, names)).join('\n')}
 (Scores are 1 to 5 with the number of tasks in brackets. Few tasks prove little.)
+While you talk, plan and review, your tools only read. Whoever gets a task marked +edit has the tools to write files and run commands
+during that task${me.edit ? ', you too: never decline or pass on such work because you cannot write right now' : ''}.
 ${wishes ? `The person's wishes for how you work: ${wishes}\n` : ''}Project folder: ${s.cwd}
 Notes folder: ${notes} (see:name is the file name.md in it)
 
@@ -121,7 +123,7 @@ ${s.about ? `In message ${s.about.n}, ${s.about.who} asked ${s.about.to} for som
   PLAN>all the decision, in one or two lines
   TASK>id #1 kind:code +edit review:id after:2 what to do, and how to tell that it is done
     kind: one of ${KINDS.filter((k) => k !== 'talk').join(', ')}
-    +edit only if files must be changed${talk ? ' (not possible now: the person wants talk only)' : ''}; review: who checks it, never the one who does it; after: the tasks it waits for.
+    +edit only if files must be changed${talk ? ' (not possible now: the person wants talk only)' : ': its member, you too, then gets the tools to write and to run commands'}; review: who checks it, never the one who does it; after: the tasks it waits for.
     A task with +edit is always reviewed by somebody else, so do not add a second task for that.
     Tasks without after run at the same time, but edits go one by one. Few and whole tasks are best, and you may take some yourself.
     Choose by what the members offered and by measured results, not by reputation.
@@ -250,9 +252,11 @@ async function session(id, signal, ears) {
       const events = read(id);
       const s = fold(events);
       if (about && s.seen[member.id] >= about.n) return null;               // another turn of this member has answered it
-      const thread = carry ? carry.thread : s.threads[member.id];
-      const seen = thread ? carry?.seen ?? s.seen[member.id] : 0;
-      const news = events.filter((e) => e.n > seen && !['RATE', 'TIP', 'ERROR', 'STEP'].includes(e.verb) && e.text && !(thread && e.who === member.id)).map(write);
+      const apart = !!(edit && member.apart);
+      const kept = s.threads[member.id + (apart ? ' apart' : '')];
+      const thread = carry ? carry.thread : kept?.id;
+      const seen = thread ? carry?.seen ?? kept.seen : 0;
+      const news = events.filter((e) => e.n > seen && !['RATE', 'TIP', 'ERROR', 'STEP'].includes(e.verb) && e.text && !(thread && e.who === member.id && !!e.apart === apart)).map(write);
       const prompt = [thread ? '' : intro(s, member, members, tab, names, dir(id, 'notes')), news.length ? `NEW MESSAGES\n${news.join('\n')}` : '',
         carry?.seen ? 'YOU spoke while you were working, so your turn was interrupted. Take the message above into account, check the state of your last\nstep, and go on with your turn:' : '', stepText].filter(Boolean).join('\n\n');
       const since = Date.now();
@@ -267,27 +271,29 @@ async function session(id, signal, ears) {
       now(carry?.seen ? 'reads your message' : 'thinks');
       const spent = { tokens: [0, 0, 0], denied: 0, made: [] };
       const cost = () => {
-        const [fresh, cached, out] = spent.tokens;
+        const total = member.running && spent.tokens.some(Boolean) ? [...spent.tokens] : undefined;
+        const before = total && thread ? events.findLast((e) => e.thread === thread && e.total)?.total ?? total : [0, 0, 0]; // unknown in a conversation from before 0.2.1: then this turn is not measured
+        const [fresh, cached, out] = spent.tokens.map((n, i) => Math.max(0, n - before[i]));
         const made = [...new Set(spent.made.map((f) => created(s.cwd, f, since)).filter(Boolean))];
-        return { ms: Date.now() - since, ...(task ? { task } : {}), ...(fresh + out ? { tokens: { in: fresh, cached, out } } : {}), ...(spent.denied ? { refused: spent.denied } : {}), ...(made.length ? { made } : {}) };
+        return { ms: Date.now() - since, ...(task ? { task } : {}), ...(total ? { total } : {}), ...(fresh + out ? { tokens: { in: fresh, cached, out } } : {}), ...(spent.denied ? { refused: spent.denied } : {}), ...(made.length ? { made } : {}) };
       };
       try {
         const got = await run(member, prompt, { thread, edit, cwd: s.cwd, notes: dir(id, 'notes'), session: id, signal: AbortSignal.any([signal, own.signal]),
           onDoing: now, spent });
         const reply = parse(got.text, allowed, fallback);
         const lines = shape(reply.lines);
-        post(id, { who: 'sabha', verb: 'TURN', agent: member.id, thread: got.thread, seen: events.at(-1).n, cli: member.cli, asked: member.model, model: got.model, level: member.level, ...(about ? { aside: true } : {}), ...cost() });
+        post(id, { who: 'sabha', verb: 'TURN', agent: member.id, thread: got.thread, seen: events.at(-1).n, cli: member.cli, asked: member.model, model: got.model, level: member.level, ...(about ? { aside: true } : {}), ...(apart ? { apart } : {}), ...cost() });
         if (reply.detail && lines.length) {
           const see = `${member.id}-${(s.turns[member.id] ?? 0) + 1}`;
           writeNote(id, see, reply.detail);
           (lines.find((l) => ['DONE', 'SAY'].includes(l.verb)) ?? lines.at(-1)).see = see;
         }
-        for (const l of lines) post(id, { who: member.id, ...l });
+        for (const l of lines) post(id, { who: member.id, ...(apart ? { apart } : {}), ...l });
         diary(id, member.id, `answered after ${Math.round((Date.now() - since) / 1000)} s`);
         return lines;
       } catch (e) {
         diary(id, member.id, signal.aborted ? 'stopped by you' : own.signal.aborted ? 'interrupted by your message' : `ERROR after ${Math.round((Date.now() - since) / 1000)} s: ${e.message}`);
-        post(id, { who: 'sabha', verb: 'LOST', agent: member.id, why: signal.aborted ? 'stopped' : own.signal.aborted ? 'interrupted' : 'error', error: e.message, ...cost() });
+        post(id, { who: 'sabha', verb: 'LOST', agent: member.id, thread: e.thread, why: signal.aborted ? 'stopped' : own.signal.aborted ? 'interrupted' : 'error', error: e.message, ...cost() });
         if (signal.aborted) return null;
         if (own.signal.aborted) {
           carry = { thread: e.thread, seen: e.thread ? events.at(-1).n : 0 };

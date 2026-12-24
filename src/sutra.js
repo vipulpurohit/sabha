@@ -33,7 +33,7 @@ export function parse(reply, allowed = Object.keys(VERBS), fallback = 'IDEA') {
   const other = [];
   for (const raw of head.split('\n')) {
     const line = raw.replace(/^\s*(?:[-*•]\s+|\d+[.)]\s+)?[`*]*/, '').replace(/[`*]+\s*$/, '').trim();
-    const m = /^([A-Z]{2,5})\b[*`]*(?:\s*>\s*([\w-]+))?[*`:]*\s*(.*)$/.exec(line);
+    const m = /^([A-Z]{2,5})\b[*`]*(?:\s*>\s*([\w-]+))?[*`:]*\s*>?\s*(.*)$/.exec(line);
     if (!m || !Object.hasOwn(VERBS, m[1])) {
       if (line && !raw.trim().startsWith('```')) other.push(raw.trimEnd());
       continue;

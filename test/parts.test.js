@@ -15,6 +15,7 @@ test('Sutra is read as models really write it', () => {
     { verb: 'TASK', to: 'claude', task: '2', edit: true, kind: 'code', review: 'codex', after: ['1', '3'], text: 'build it' },
   ]);
   assert.equal(detail, 'Sure!\nmore\nand more');
+  assert.deepEqual(parse('TASK>claude >#1 kind:data +edit count them').lines, [{ verb: 'TASK', to: 'claude', task: '1', kind: 'data', edit: true, text: 'count them' }], 'one > too many, as a real member wrote it');
   assert.deepEqual(parse('Just a sentence.', ['DONE'], 'DONE'), { lines: [{ verb: 'DONE', to: 'all', text: 'Just a sentence.' }], detail: '' });
   assert.equal(parse('TASK>codex #1 do my work', ['IDEA']).lines[0].verb, 'IDEA', 'only the lead gives tasks');
   assert.equal(write({ n: 4, who: 'codex', verb: 'NO', to: 'all', re: [2], text: 'too slow', see: 'codex-1' }), '4 codex NO>all ^2 too slow see:codex-1');

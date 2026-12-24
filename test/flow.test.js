@@ -73,8 +73,16 @@ describe('sabha', { concurrency: 4 }, () => {
     assert.ok(verbs(log, 'RATE').every((r) => r.who !== r.to));
     assert.ok(c.calls().filter((x) => x.me === 'gemini').every((x) => fs.readFileSync(x.args[x.args.indexOf('--settings') + 1], 'utf8').includes('mcp(*)')), 'no MCP tools for a member');
     const claude = c.calls().filter((x) => x.me === 'claude');
-    assert.equal(new Set(claude.map((x) => x.own)).size, 1, 'a member keeps one conversation');
-    assert.equal(claude.filter((x) => x.input.includes('LANGUAGE (Sutra)')).length, 1, 'and is told the rules once');
+    const [edits, reads] = [true, false].map((w) => claude.filter((x) => x.mayWrite === w));
+    assert.equal(edits.length, 2, 'the work and the fix');
+    for (const kind of [edits, reads]) {
+      assert.equal(new Set(kind.map((x) => x.own)).size, 1, 'Claude keeps one conversation for reading and one for changing files');
+      assert.equal(kind.filter((x) => x.input.includes('LANGUAGE (Sutra)')).length, 1, 'and is told the rules once in each');
+    }
+    assert.notEqual(edits[0].own, reads[0].own);
+    assert.match(edits[0].input, /claude IDEA>all claude would start small/, 'the editing one knows what Claude said before');
+    assert.ok(reads.some((x) => /claude DONE>all #1 fixed it/.test(x.input)), 'and the reading one hears what was done');
+    assert.equal(new Set(c.calls().filter((x) => x.me === 'gemini').map((x) => x.own)).size, 1, 'the others need only one');
 
     const status = await c.run('status', id);
     assert.match(status.out, /#1 claude \[done, review passed\]/);

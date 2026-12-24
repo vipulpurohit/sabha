@@ -27,6 +27,7 @@ function doing(tool, input = {}) {
 
 const claude = {
   name: 'Claude', mark: '◆', color: 173, edit: true, bins: ['claude'], install: 'https://claude.com/claude-code',
+  apart: true,                                                               // for editing it gets more tools, and its cache holds only for the same tools: editing has a conversation of its own
   args: ({ thread, edit, level, model, notes }) => ['-p', '--output-format', 'stream-json', '--verbose', '--no-chrome', '--strict-mcp-config',
     '--permission-prompts', 'none', '--add-dir', notes,
     ...(edit ? ['--permission-mode', 'auto'] : ['--tools', LOOK, '--allowedTools', LOOK]),
@@ -46,7 +47,7 @@ const claude = {
 };
 
 const codex = {
-  name: 'Codex', mark: '●', color: 71, edit: true, install: 'npm install -g @openai/codex',
+  name: 'Codex', mark: '●', color: 71, edit: true, running: true, install: 'npm install -g @openai/codex',
   bins: ['codex', '/Applications/ChatGPT.app/Contents/Resources/codex-cli/CodexCLI.app/Contents/MacOS/codex'],
   // The user's config file is left out because its MCP servers would run outside the sandbox; its model and effort are passed on.
   // shortcut: a custom model_provider in that file is left out too; add it as a member of your own (see README) if you use one
@@ -76,7 +77,7 @@ const codex = {
 
 const READ_ONLY = ['write_file(*)', 'command(*)', 'run_command(*)'];                // its --sandbox alone still lets it write files
 const antigravity = {
-  name: 'Gemini', mark: '▲', color: 141, edit: true, bins: ['agy'], install: 'https://antigravity.google',
+  name: 'Gemini', mark: '▲', color: 141, edit: true, running: true, bins: ['agy'], install: 'https://antigravity.google',
   args({ thread, edit, level, model, notes }) {
     const rules = path.join(HOME, `gemini-${edit ? 'edit' : 'read-only'}.json`);
     // It shares the MCP servers of the Gemini app, sabha's own among them, with which a member could approve a plan
@@ -225,7 +226,7 @@ function once(member, prompt, { thread, edit = false, cwd, notes, session, onDoi
       }
       const news = member.read(event);
       if (news.doing) onDoing(news.doing);
-      news.tokens?.forEach((n, i) => { spent.tokens[i] += n || 0; });
+      news.tokens?.forEach((n, i) => { spent.tokens[i] = (member.running ? 0 : spent.tokens[i]) + (n || 0); }); // running: it gives the total of the conversation so far
       spent.denied += news.denied ?? 0;
       spent.made.push(...(news.made ?? []));
       for (const key of ['text', 'thread', 'model', 'error', 'refused']) if (news[key]) got[key] = news[key];

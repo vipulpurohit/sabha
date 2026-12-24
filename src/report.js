@@ -77,8 +77,8 @@ export function insights(events) {
   const checks = sum(turns.filter((e) => ['Reviews', 'Fixes'].includes(e.what)), used);
   if (checks > all / 2) problems.push(`Tokens: reviews and fixes took ${Math.round((100 * checks) / all)}% of all new tokens (${short(checks)} of ${short(all)}).`);
   for (const [who, list] of byMember(turns)) {
-    const anew = list.filter((e, i) => i && e.thread && e.thread === list[i - 1].thread && e.tokens?.in > 20_000 && e.tokens.in > e.tokens.cached);
-    if (anew.length) problems.push(`Tokens: ${who} read its whole conversation anew in ${count(anew.length, 'turn')} (${short(sum(anew, used))}), as its cache was empty. That happens after a turn that changes files, and after a long pause.`);
+    const anew = list.filter((e, i) => e.thread && list.slice(0, i).some((l) => l.thread === e.thread) && e.tokens?.in > 20_000 && e.tokens.in > e.tokens.cached);
+    if (anew.length) problems.push(`Tokens: ${who} read its whole conversation anew in ${count(anew.length, 'turn')} (${short(sum(anew, used))}), as its cache was empty. That happens after a long pause.`);
   }
   if (lost('interrupted').length) problems.push(`Sync: ${count(lost('interrupted').length, 'turn')} had to start again because of a message, after ${time(sum(lost('interrupted'), (e) => e.ms))} of work.`);
   for (const [who, list] of byMember(lost('error'))) problems.push(`Sync: ${who} failed ${count(list.length, 'time')}: ${list.at(-1).error}`);

@@ -12,7 +12,9 @@ const mayWrite = args.includes('auto') || args.includes('sandbox_mode=workspace-
 const own = thread ?? `${me}-${process.pid}`;
 fs.appendFileSync(path.join(dir, 'calls.jsonl'), JSON.stringify({ me, thread, own, mayWrite, args, input }) + '\n');
 
-const memory = fs.readFileSync(path.join(dir, 'calls.jsonl'), 'utf8').trim().split('\n').map((l) => JSON.parse(l)).filter((c) => c.own === own).map((c) => c.input).join('\n');
+const calls = fs.readFileSync(path.join(dir, 'calls.jsonl'), 'utf8').trim().split('\n').map((l) => JSON.parse(l)).filter((c) => c.own === own).map((c) => c.input);
+const turns = calls.length;                                                    // the real Codex and Gemini count the whole conversation so far
+const memory = calls.join('\n');
 
 const fails = process.env.FAKE_FAILS === me;
 const print = (o) => fs.writeSync(1, JSON.stringify(o) + '\n');
@@ -64,5 +66,5 @@ const text = fails ? '' : steps[at]();
 
 if (me === 'claude') print(fails ? { type: 'result', is_error: true, result: 'usage limit reached' } : { type: 'result', is_error: false, result: text, usage: { input_tokens: 10, cache_creation_input_tokens: 90, cache_read_input_tokens: 1000, output_tokens: 20 } });
 if (me === 'codex') print(fails ? { type: 'turn.failed', error: { message: 'usage limit reached' } } : { type: 'item.completed', item: { type: 'agent_message', text } });
-if (me === 'codex' && !fails) print({ type: 'turn.completed', usage: { input_tokens: 1100, cached_input_tokens: 1000, output_tokens: 20 } });
-if (me === 'gemini') print({ event: 'result', result: fails ? { status: 'ERROR', error: 'usage limit reached' } : { status: 'SUCCESS', response: text, usage: { input_tokens: 100, cache_read_tokens: 1000, output_tokens: 20 } } });
+if (me === 'codex' && !fails) print({ type: 'turn.completed', usage: { input_tokens: 1100 * turns, cached_input_tokens: 1000 * turns, output_tokens: 20 * turns } });
+if (me === 'gemini') print({ event: 'result', result: fails ? { status: 'ERROR', error: 'usage limit reached' } : { status: 'SUCCESS', response: text, usage: { input_tokens: 100 * turns, cache_read_tokens: 1000 * turns, output_tokens: 20 * turns } } });
