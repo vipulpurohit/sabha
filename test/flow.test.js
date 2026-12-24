@@ -12,12 +12,14 @@ const HERE = path.dirname(fileURLToPath(import.meta.url));
 const PROGRAM = process.env.SABHA_PROGRAM && path.resolve(process.env.SABHA_PROGRAM);
 const [NODE, SCRIPT] = PROGRAM ? [PROGRAM, []] : [process.execPath, [path.join(HERE, '..', 'bin', 'sabha.js')]];
 const made = [];
-after(() => made.forEach((d) => fs.rmSync(d, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 })));
+after(() => Promise.all(made.map(async (c) => {
+  for (const id of c.ids()) await c.run('stop', id);                         // Windows keeps a folder that a team still works in
+  await fs.promises.rm(c.root, { recursive: true, force: true, maxRetries: 20, retryDelay: 250 });
+})));
 
 /** A computer of its own: a home for sabha, a project folder with a space in its name, and the named CLIs. */
 function computer(clis, env = {}) {
   const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'sabha-')));
-  made.push(root);
   for (const d of ['bin', 'home', 'my project', 'fake']) fs.mkdirSync(path.join(root, d));
   for (const cli of clis) {
     const command = { gemini: 'agy' }[cli] ?? cli;
@@ -43,6 +45,7 @@ function computer(clis, env = {}) {
       assert.fail(`waited too long: ${what}\n${JSON.stringify(box.log(), null, 1).slice(-3000)}`);
     },
   };
+  made.push(box);
   return box;
 }
 const all = ['claude', 'codex', 'gemini'];
