@@ -157,7 +157,7 @@ export async function attach(id) {
       const lines = news();
       if (lines.length) out(lines.join('\n') + '\n');
       if (s.step === 'gate' && !s.running) out(`Approve with: sabha say ${id} ok\n`);
-      if (!s.running || ['wait', 'score'].includes(s.step)) return;
+      if (!s.running || s.step === 'score' || (s.step === 'wait' && !s.fresh.length)) return; // with a fresh message the team is only about to start
       await new Promise((r) => setTimeout(r, 300));
     }
   }
