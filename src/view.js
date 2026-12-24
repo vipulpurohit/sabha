@@ -1,11 +1,14 @@
 // What the person sees: one coloured line per thought, and at the bottom who is doing what right now. Detail stays in notes.
 import { execFileSync } from 'node:child_process';
+import fs from 'node:fs';
+import path from 'node:path';
 import readline from 'node:readline';
 import { close, expand, open } from './input.js';
+import { insightsText, reportName, results, saveReport } from './report.js';
 import { config, post, read, readDiary, readLive, readNote } from './store.js';
 import { clock, faces, phase, rate, say, stand, start, status, STEPS, stop } from './session.js';
 import { definition, VERBS } from './sutra.js';
-import { checkSetting } from './team.js';
+import { checkSetting, fold, SETTINGS } from './team.js';
 import { available } from './agents.js';
 
 const plain = process.env.NO_COLOR || (!process.stdout.isTTY && !process.env.FORCE_COLOR);
@@ -43,20 +46,118 @@ const face = (id, members) => {
 };
 const line = (title) => dim(`── ${title} ${'─'.repeat(Math.max(0, Math.min(process.stdout.columns || 100, 120) - title.length - 5))}`);
 
-/** A log entry as the lines the person sees; none for bookkeeping. */
-export function render(e, { id, members, events, defs }) {
-  const plainWords = (t) => t.replace(/\$[\w-]+/g, (w) => defs[w] ?? w).replace(/\^(\d+)/g, (_, n) => ((o) => (o ? `(${members.get(o.who)?.name ?? o.who})` : ''))(events[n - 1]));
+/** Without the team's shorthand: terms in full, and names instead of message numbers. */
+const inWords = (t, { members, events, defs }) => t.replace(/\$[\w-]+/g, (w) => defs[w] ?? w).replace(/\^(\d+)/g, (_, n) => ((o) => (o ? `(${members.get(o.who)?.name ?? o.who})` : ''))(events[n - 1]));
+
+/** One line, cut to the width. */
+function fit(s, width = (process.stdout.columns || 80) - 1) {
+  if (wide(s) <= width) return s;
+  let line = '', n = 0;
+  for (const part of s.split(/(\x1b\[[\d;]*m)/)) {
+    if (part.startsWith('\x1b')) line += part;
+    else for (const c of part) {
+      if (n >= width) break;
+      n += wide(c);
+      line += n < width ? c : '…';
+      if (n >= width) n = width;
+    }
+  }
+  return line;
+}
+
+const ALERT = 179, GOOD = 114;
+const alert = (text) => bold(ink(ALERT)(text));
+
+/**
+ * What the person needs and no more: their own words, one line for each turn, whatever needs them, the plan and the result.
+ * `events` holds whole turns; everything that is left out here is in render(), which /more and other programs get.
+ */
+export function brief(events, ctx) {
+  const lines = [];
+  for (let i = 0; i < events.length; i++) {
+    const e = events[i];
+    const title = e.verb === 'STEP' && { open: 'First thoughts', cross: e.round > 1 ? '' : 'Discussion', work: 'Work' }[e.step];
+    if (title) lines.push('', bold(title));
+    if (['STEP', 'REVIEW', 'SCORES'].includes(e.verb)) continue;
+    if (e.verb !== 'TURN') {
+      lines.push(...render(e, ctx));
+      continue;
+    }
+    const said = [];
+    while (events[i + 1]?.who === e.agent && !events[i + 1].person) said.push(events[++i]);
+    lines.push(...turn(e.agent, said, ctx));
+  }
+  return lines;
+}
+
+const MAIN = ['STUCK', 'DONE', 'NO', 'IDEA', 'ASK', 'FACT', 'OK'];
+function turn(who, said, ctx) {
+  const { id, members } = ctx;
+  const room = Math.min(process.stdout.columns || 100, 120) - 1;
+  const words = (l) => inWords(l.text, ctx);
+  const only = (...verbs) => said.filter((l) => verbs.includes(l.verb));
+  const says = only('SAY');
+  const plan = only('PLAN', 'TASK');
+  const toYou = only('ASK', 'ANS').filter((l) => l.to === 'you');
+  const rest = said.filter((l) => MAIN.concat('FIX', 'ANS', 'TALK').concat(plan.length ? [] : 'DROP').includes(l.verb) && !toYou.includes(l));
+  const lines = only('SET').flatMap((l) => render(l, ctx));
+  if (rest.length) {
+    const fixes = only('FIX');
+    const checked = fixes[0] ?? rest.find((l) => l.verb === 'OK' && l.task);
+    const main = MAIN.map((v) => rest.find((l) => l.verb === v)).find(Boolean) ?? rest[0];
+    const to = main.to !== who && members.get(main.to);
+    const text = checked ? `checked #${checked.task}: ${fixes.length ? `${fixes.length} point${fixes.length === 1 ? '' : 's'} to fix` : 'all right'}`
+      : `${{ DONE: ink(GOOD)('✓ '), STUCK: alert('✗ ') }[main.verb] ?? ''}${main.task ? `#${main.task} ` : ''}${to ? `→ ${to.name}: ` : ''}${words(main).replace(/^#\d+:? /, '')}`;
+    const more = !checked && rest.length > 1 ? ` (+${rest.length - 1} more)` : '';
+    lines.push(fit(`  ${pad(face(who, members), 11)} ${text}`, room - more.length) + dim(more));
+  }
+  if (plan.length) {
+    lines.push('', bold('Plan'), ...only('PLAN').flatMap((l) => wrap(words(l), '  ')));
+    // a changed plan is shown whole, as the person approves all of it and not only what is new
+    for (const t of fold(ctx.events.slice(0, said.at(-1).n)).tasks.values()) {
+      if (t.status === 'todo') lines.push(fit(`  ${pad(bold(`#${t.id}`), 4)}${pad(face(t.to, members), 11)} ${t.edit ? dim('changes files: ') : ''}${words(t)}`, room));
+    }
+  }
+  for (const [k, l] of toYou.entries()) {
+    if (l.verb === 'ANS') lines.push(...(k ? [] : ['']), ...wrap(words(l), ' '.repeat(13), k ? ' '.repeat(13) : pad(face(who, members), 13)));
+  }
+  if (says.length) {
+    const see = said.find((l) => l.see)?.see;
+    let detail = [];
+    try {
+      detail = see ? inWords(readNote(id, see), ctx).trimEnd().split('\n') : [];
+    } catch { /* the note was deleted; the lines above it still stand */ }
+    lines.push('', bold(ink(GOOD)(`━━ Result ${'━'.repeat(Math.max(0, room - 10))}`)), ...says.flatMap((l) => wrap(words(l), '')).map(bold));
+    if (detail.length > 15) lines.push('', ...wrap(`The full report has ${detail.length} lines. Read it here with ${bold('/report')}${fs.existsSync(path.join(ctx.cwd, reportName(id))) ? `, or open ${bold(reportName(id))}` : ''}`, ''));
+    else if (detail.length) lines.push('', ...detail.flatMap((l) => wrap(l.trimStart(), /^\s*/.exec(l)[0])));
+  }
+  for (const l of toYou) if (l.verb === 'ASK') lines.push('', ...wrap(words(l), '  ', `${alert('▶')} ${face(who, members)} ${bold('asks you:')} `), '');
+  return lines;
+}
+
+/** Where the last request of the person begins, as a place in the list of events. */
+function lastRequest(events) {
+  let i = events.findLastIndex((e) => e.verb === 'STEP' && e.goal);
+  while (i > 0 && events[i - 1].person && ['MSG', 'SET'].includes(events[i - 1].verb)) i--;
+  return Math.max(i, 0);
+}
+
+/** A log entry in full, as the lines the person sees; none for bookkeeping. */
+export function render(e, ctx) {
+  const { id, members, events } = ctx;
+  const plainWords = (t) => inWords(t, ctx);
   const row = (who, verb, text, more = '') => wrap(`${plainWords(text)}${more}`, ' '.repeat(24), pad(who, 13) + pad(dim(verb), 11));
   if (e.verb === 'MSG') {
     const name = e.who === 'you' ? bold(face('you', members)) : face(e.who, members);
     const said = `${e.to ? `→ ${members.get(e.to)?.name ?? e.to}: ` : ''}${e.text}`.split('\n').filter((t) => t.trim()).flatMap((t, i) => wrap(t.trim(), ' '.repeat(13), i ? ' '.repeat(13) : pad(name, 13)));
     return [...(e.n > 2 ? [''] : []), ...(said.length > 5 ? [...said.slice(0, 4), dim(`${' '.repeat(13)}… ${said.length - 4} more lines, all sent`)] : said), ''];
   }
-  if (e.verb === 'STEP') return e.step === 'wait' ? [] : e.step === 'gate' ? ['', bold('Approve this plan?') + ' Type ok to start, or say what should change.'] : ['', line(STEPS[e.step])];
+  if (e.verb === 'STEP') return e.step === 'wait' ? (e.problems ? [dim(`The way of working can improve in ${e.problems} point${e.problems === 1 ? '' : 's'}: /insights`)] : []) : e.step === 'gate' ? ['', bold('Approve this plan?') + ' Type ok to start, or say what should change.'] : ['', line(STEPS[e.step])];
   if (e.verb === 'APPROVE') return wrap('approved the plan', '', `${face('you', members)} `);
   if (e.verb === 'FOLDER') return wrap(`moved this session to ${e.cwd}`, '    ', `${face('you', members)} `);
   if (e.verb === 'STOP') return wrap('stopped the work', '', `${face('you', members)} `);
   if (e.verb === 'REVIEW') return row(face(e.by, members), 'review', e.ok ? `✓ #${e.task} passed` : `✗ #${e.task} needs ${e.found === 1 ? 'a fix' : `${e.found} fixes`}`);
+  if (e.verb === 'TIP') return [];
   if (e.verb === 'RATE') return e.person ? wrap(`rated ${e.task ? `#${e.task}` : 'the work'} ${e.score} of 5`, '', `${face('you', members)} `) : [];
   if (e.verb === 'SET') return e.start ? [] : wrap(`${e.key} = ${e.value}`, '    ', `${face(e.who, members)} ${dim(e.person ? 'set' : 'sets')} `);
   if (e.who === 'sabha') return e.text ? wrap(e.text, '  ', e.verb === 'LEAD' ? bold('★ ') : e.verb === 'SCORES' ? dim('scores  ') : ink(179)('! ')) : [];
@@ -82,8 +183,8 @@ export function render(e, { id, members, events, defs }) {
 }
 
 export function header(s, members) {
-  return [`${bold('sabha')} ${bold(ink(179)(s.id))}  ${dim(s.cwd)}`,
-    [...members.values()].map((m) => `${face(m.id, members)} ${dim([m.model ?? 'default model', m.level].filter(Boolean).join(' · '))}`).join('   ')];
+  return [fit(bold(s.goal.split('\n')[0])), dim(`${s.id} · ${s.cwd}`),
+    ...[...members.values()].map((m) => `${face(m.id, members)} ${dim([m.model ?? 'default model', m.level].filter(Boolean).join(' · '))}${m.id === s.lead ? ' ★ leads' : ''}`)];
 }
 
 // "+", "-" or a size, for the tab whose device is given. No variable may be called points: that is a word of Terminal's own
@@ -125,12 +226,29 @@ export function font(change) {
   }
 }
 
-const HELP = `  Write to the team at any time; it reaches members at work at once. @codex (Tab completes) speaks to one. "ok" approves a plan.
-  /show claude-2      the full text behind a line     /status        where things stand
-  /log                who did what when          /set lead=gemini
-                      also settable: lead, team, rounds, talk, auto, score, wishes (or just say it to the team)
-  /rate 4  /rate 2 #1  score the result or one task   /stop          stop the work
-  /font +  /font -     bigger or smaller text         /quit, Ctrl-C  leave; the work goes on`;
+const HELP = `
+  ${bold('Just type and press Enter.')} Everyone in the team reads it.
+    @codex why?        ask only Codex (type @ and press Tab for the names)
+    ok                 start the plan they show you
+    stop               stop the work
+
+  ${bold('To read')}
+    /report            the whole result, and the file it is saved in
+    /more              everything the agents said to each other
+
+  ${bold('Other')}
+    /font +            bigger text; /font - makes it smaller
+    /quit              leave; the team goes on working
+    /help more         all other commands
+`;
+const HELP_MORE = `
+    /status            how everything stands
+    /log               what each agent did and when, with errors
+    /insights          what went wrong in the teamwork, and what it cost
+    /show claude-2     one note of an agent in full
+    /rate 4            give the result 1 to 5 points; /rate 2 #1 is for task 1
+    /set lead=gemini   change ${Object.keys(SETTINGS).join(', ')}; or just say it in a message
+`;
 
 /** Shows a session and lets the person speak. Without a terminal it prints until the session needs somebody. */
 export async function attach(id) {
@@ -140,24 +258,29 @@ export async function attach(id) {
   const rl = tty ? readline.createInterface({ input: open(), output: process.stdout, terminal: true, prompt: ink(YOU)('› '),
     completer: (l) => { const m = /@[\w-]*$/.exec(l); return m ? [['all', ...members().keys()].map((k) => `@${k} `).filter((k) => k.startsWith(m[0])), m[0]] : [[], l]; } }) : null;
   const out = (s) => process.stdout.write(s);
-  const cut = (s) => ((w) => { let r = '', n = 0; for (const part of s.split(/(\x1b\[[\d;]*m)/)) { if (part.startsWith('\x1b')) r += part; else for (const c of part) if (n + wide(c) <= w) { r += c; n += wide(c); } } return r; })((process.stdout.columns || 80) - 1);
 
   const bottom = (s, faces_) => {
     const live = readLive(id);
     const spin = '⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏'[tick % 10];
-    const tasks = [...s.tasks.values()].filter((t) => t.status !== 'dropped');
+    const tasks = [...s.tasks.values()].filter((t) => t.status !== 'dropped' && t.n > s.goalAt);
     const rest = (m) => {
       const next = tasks.find((t) => t.to === m && t.status === 'todo');
       const before = next?.after.filter((a) => s.tasks.get(a)?.status === 'todo').map((a) => `#${a}`);
       if (s.out[m]) return s.out[m].replace(/^.*? is out for now/, 'out');
-      if (!s.running) return 'idle';
-      if (next) return `next #${next.id}${before.length ? `, waits for ${before.join(', ')}` : ''}`;
-      return s.spoke[m] > s.stepAt ? 'done with this step' : 'idle';
+      if (next) return before.length ? `waits for ${before.join(', ')}, then does #${next.id}` : `next: #${next.id}`;
+      return s.spoke[m] > s.stepAt ? 'ready' : 'nothing to do';
     };
-    // one line for every member, always, so that it is plain who works and who does not
-    return [...[...faces_.keys()].map((m) => (live[m] ? `${ink(faces_.get(m).color)(spin)} ${pad(face(m, faces_), 13)}${clock(live[m].since)}  ${live[m].task ? `#${live[m].task} ` : ''}${live[m].doing}`
-      : dim(`${s.out[m] ? '✗' : '·'} ${pad(`${faces_.get(m).mark} ${faces_.get(m).name}`, 13)}${rest(m)}`))),
-    dim(`${id} · ${phase(s)}${s.running && tasks.length ? ` · ${tasks.filter((t) => t.status === 'done').length} of ${tasks.length} tasks done` : ''} · /help`)].map(cut);
+    const done = tasks.filter((t) => t.status === 'done' && !Object.values(live).some((l) => l.task === t.id)).length;
+    // the one place that always says what the person has to do
+    const now = s.running ? `${bold(`Working${tasks.length ? `, ${done} of ${tasks.length} tasks done` : ''}.`)} You need not do anything; type to join in.`
+      : s.step === 'gate' ? alert('▶ Your turn: type ok to start this plan, or say what to change.')
+        : s.stopped ? alert('▶ Stopped. Type go on, or say what to do instead.')
+          : s.question ? alert(`▶ Your turn: answer the question of ${faces_.get(s.question)?.name ?? s.question} above.`)
+            : bold(ink(GOOD)('✓ Finished.')) + ' Type what to do next.';
+    // while they work one line for every member, so that it is plain who works and who does not
+    const team = [...faces_.keys()].filter((m) => s.running || s.out[m]).map((m) => (live[m] ? `${ink(faces_.get(m).color)(spin)} ${pad(face(m, faces_), 11)}${clock(live[m].since)}  ${live[m].task ? `#${live[m].task} ` : ''}${live[m].doing}`
+      : dim(`${s.out[m] ? '✗' : '·'} ${pad(`${faces_.get(m).mark} ${faces_.get(m).name}`, 11)}${rest(m)}`)));
+    return ['', dim('─'.repeat(Math.min(process.stdout.columns || 80, 120) - 1)), ...team, now, dim(`${id} · /help · /report · /more · /quit`)].map((l) => fit(l));
   };
   const erase = () => {
     if (!drawn) return;
@@ -181,12 +304,18 @@ export async function attach(id) {
     drawn = lines.length;
     rl.prompt(true);
   };
+  const context = (events) => {
+    const { defs, cwd } = stand(id);
+    const ctx = { id, members: members(), events: [], defs, cwd };
+    for (const e of events) ctx.events[e.n - 1] = e;
+    return ctx;
+  };
   const news = () => {
     const events = read(id);
-    if (events.length === shown) return [];
-    const ctx = { id, members: members(), events: [], defs: stand(id).defs };
-    for (const e of events) ctx.events[e.n - 1] = e;
-    const lines = events.slice(shown).flatMap((e) => render(e, ctx)).filter((l) => { const twice = !l && blank; blank = !l; return !twice; });
+    const last = events.at(-1);
+    if (events.length === shown || (tty && last.who !== 'you' && Date.now() - last.at < 300)) return []; // a turn is written line by line: wait for all of it
+    const ctx = context(events);
+    const lines = (tty ? brief(events.slice(shown), ctx) : events.slice(shown).flatMap((e) => render(e, ctx))).filter((l) => { const twice = !l && blank; blank = !l; return !twice; });
     shown = events.length;
     return lines;
   };
@@ -194,9 +323,22 @@ export async function attach(id) {
   async function command(text) {
     const [name, ...rest] = text.slice(1).split(/\s+/);
     const arg = rest.join(' ');
-    if (name === 'help') return HELP.split('\n');
+    if (name === 'help') return (arg === 'more' ? HELP_MORE : HELP).split('\n');
+    if (name === 'more') {
+      const events = read(id);
+      return events.slice(arg === 'all' ? 0 : lastRequest(events)).flatMap((e) => render(e, context(events)));
+    }
+    if (name === 'report') {
+      const events = read(id);
+      const last = results(events).at(-1);
+      if (!last) return ['  There is no result yet.'];
+      const words = (t) => inWords(t, context(events));
+      const text = last.see ? words(readNote(id, last.see)).trimEnd().split('\n') : [];
+      return ['', ...last.says.flatMap((t) => wrap(words(t), '')).map(bold), '', ...text.flatMap((l) => wrap(l.trimStart(), /^\s*/.exec(l)[0])), '', `Saved in ${bold(saveReport(id, stand(id).cwd))}`];
+    }
     if (name === 'show') return readNote(id, arg).trimEnd().split('\n').map((l) => `  ${l}`);
     if (name === 'log') return readDiary(id).split('\n').slice(-30).map((l) => `  ${l}`);
+    if (name === 'insights') return insightsText(id).trimEnd().split('\n').map((l) => `  ${l}`);
     if (name === 'status') return status(id).split('\n').map((l) => `  ${l}`);
     if (name === 'rate') return rate(id, rest[0], rest[1]?.replace('#', '')), [];
     if (name === 'font') return [`  ${font(arg)}`];
@@ -208,10 +350,15 @@ export async function attach(id) {
       post(id, { who: 'you', person: true, verb: 'SET', key, value });
       return [];
     }
-    return [`  There is no /${name}.`, ...HELP.split('\n')];
+    return [alert(`  There is no /${name}.`), ...HELP.split('\n')];
   }
 
   out(header(stand(id), members()).join('\n') + '\n');
+  if (tty) {
+    shown = lastRequest(read(id));
+    const before = read(id).filter((e, i) => i < shown && e.verb === 'STEP' && e.goal).length;
+    if (before) out(`\n${wrap(`… ${before} earlier request${before === 1 ? '' : 's'} not shown. /more all shows everything.`, '').map(dim).join('\n')}\n`);
+  }
   if (!tty) {
     for (;;) {
       const s = stand(id);                                                   // looked at before the news, so that nothing said last is missed

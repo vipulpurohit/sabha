@@ -10,45 +10,61 @@ import * as chart from '../src/chart.js';
 import { guest, serve } from '../src/mcp.js';
 import { close, expand, open } from '../src/input.js';
 import { exactNames, mine, record, shared, table } from '../src/scores.js';
-import { approve, here, list, move, rate, say, start, status, stop } from '../src/session.js';
-import { config, create, HOME, post, readDiary, readNote, saveConfig } from '../src/store.js';
+import { approve, here, list, move, rate, say, stand, start, status, stop } from '../src/session.js';
+import { insightsText, saveReport } from '../src/report.js';
+import { config, create, HOME, ids, post, readDiary, readNote, saveConfig } from '../src/store.js';
 import { checkSetting, SETTINGS, understand, work } from '../src/team.js';
 import { attach, bold, dim, ink } from '../src/view.js';
 
-const USAGE = `sabha ${pkg.version}: one prompt, a whole team of AI tools.
+const USAGE = `
+sabha lets Claude, Codex and Gemini work on one task together. You say what you want. They discuss it,
+make a plan, do the work, check each other and write you a report.
 
-  sabha                          start in this folder, or go on with the session that is open here
-  sabha "your idea"              the same, with the idea already said
-  sabha new ["your idea"]        a new session even if one is open here
+${bold('START')}
+  sabha                          run it in your project folder; it asks what you want
 
-Sessions (one piece of work = one session; any terminal or AI tool can join it by its id)
-  sabha ls                       all sessions
-  sabha join <id>                watch and speak
-  sabha status [id]              how it stands, as plain text
-  sabha say <id> "text"          say one thing; "@codex text" speaks to one member; "ok" approves a plan
-  sabha show <id> <note>         the full text behind a line, such as claude-2
-  sabha stop <id>                stop the work
-  sabha move <id>                let it go on in this folder instead; files made before stay where they are
-  sabha log [id]                 who did what when, with every error
-  sabha mcp                      serve the sessions to desktop apps that speak MCP
+${bold('WHILE THEY WORK')}, just type and press Enter
+  use Hindi for the buttons      tell everyone
+  @codex why did you do that?    ask only Codex
+  ok                             yes, start this plan
+  stop                           stop the work
 
-Team
-  sabha team                     who is on this computer, their models and results
-  sabha set "codex leads, claude opus on high"     your usual choices, in your own words
-  sabha set lead=codex           or exactly: ${Object.keys(SETTINGS).join(', ')}
+${bold('COME BACK LATER')}: every task gets a name, such as lotus-16
+  sabha ls                       show all tasks and their names
+  sabha join lotus-16            open one again
+  sabha report lotus-16          save the result as a file in the project folder
 
-Strengths
-  sabha chart [--html file]      which model at which effort is good at what
-  sabha rate <id> <1-5> [#task]  your own score for the result or for one task
-  sabha share [file]             your scores as a file for others: no prompts, names or folders
-  sabha import <file>            add scores that somebody shared
+All other commands: ${bold('sabha help more')}
+`;
+const MORE = `
+${bold('ONE TASK')}
+  sabha new                      start another task in the same folder
+  sabha status lotus-16          how it stands, in short
+  sabha say lotus-16 "..."       send a message without opening it
+  sabha stop lotus-16            stop the work
+  sabha move lotus-16            go on with it in the folder you are in now; the files the team made come along
+  sabha log lotus-16             what each agent did and when, with errors
+  sabha insights lotus-16        what went wrong in the teamwork, and what it cost; "all" shows every task
+  sabha show lotus-16 claude-2   one note of an agent in full
+  sabha rate lotus-16 4          give the result 1 to 5 points; add #2 for task 2 only
 
-Options for a new session
-  --team claude/opus@high,codex  members, with model and effort level (low, medium, high, xhigh, max)
-  --lead codex | vote            who leads
-  --rounds 2                     rounds of cross-questions
-  --talk                         only discuss, change no files
-  --yes                          start work without asking you to approve the plan`;
+${bold('YOUR TEAM')}
+  sabha team                     the AI tools found on this computer
+  sabha set "codex leads, claude opus on high"     what to use every time, in your own words
+  sabha chart                    which AI is good at what; --html file makes a page of it
+  sabha share, sabha import      give your scores to others, or add theirs: no prompts, names or folders
+
+${bold('FOR SCRIPTS AND OTHER TOOLS')}
+  sabha "what you want" --team claude/opus@high,codex --lead codex --yes
+    --team                       members, each with model and effort (low, medium, high, xhigh, max) if you like
+    --lead codex                 who leads; "vote" lets them choose
+    --rounds 2                   how often they question each other
+    --talk                       only discuss, change no files
+    --yes                        start without asking you to approve the plan
+  sabha set lead=codex           the same for every time: ${Object.keys(SETTINGS).join(', ')}
+  sabha mcp                      lets desktop apps ask about your tasks
+
+sabha ${pkg.version}`;
 
 const tty = process.stdin.isTTY && process.stdout.isTTY;
 const say_ = (text) => console.log(text);
@@ -80,7 +96,7 @@ const chosen = (set, clis) => [roster(team(set.team, clis), set.lead), (set.lead
 /** Asks, in plain language, who takes part and who leads. */
 async function setUp(clis, cfg, set) {
   const usual = { ...cfg, agents: undefined, ...set };
-  let question = `\n${bold('The team')}\n${chosen(usual, clis)}\n\nWho takes part, who leads, which model, how hard should each think, who should do what?\nSay it in your own words, or press Enter to go with the team above.`;
+  let question = `\n${bold('The team')}\n${chosen(usual, clis)}\n\n${bold('Press Enter to start with this team.')} Or say what you want instead, for example: codex leads, no gemini`;
   for (;;) {
     const answer = await ask(question, true);
     if (!answer) return set;
@@ -171,11 +187,13 @@ function bring(file) {
   say_('Added. See: sabha chart');
 }
 
+const latest = (id) => id ?? need(here(process.cwd())[0]?.id, 'The session id');
+
 async function main() {
   const { values: flags, positionals: [command, ...rest] } = parseArgs({ allowPositionals: true, options: {
     team: { type: 'string' }, lead: { type: 'string' }, rounds: { type: 'string' }, talk: { type: 'boolean' }, yes: { type: 'boolean', short: 'y' },
     as: { type: 'string' }, html: { type: 'string' }, help: { type: 'boolean', short: 'h' }, version: { type: 'boolean', short: 'v' } } });
-  if (flags.help || command === 'help') return say_(USAGE);
+  if (flags.help || command === 'help') return say_(rest[0] === 'more' ? MORE : USAGE);
   if (flags.version) return say_(pkg.version);
   if (command === '__work') return work(rest[0]);
   if (process.env.SABHA_RUNNER) throw new Error('A background team cannot start sessions'); // or one mistake here could start teams without end
@@ -184,13 +202,15 @@ async function main() {
   switch (command) {
     case 'ls': return say_(list().map((s) => s.text).join('\n') || 'There are no sessions yet. Start one: sabha "your idea"');
     case 'join': status(need(rest[0], 'The session id')); return attach(rest[0]);
-    case 'status': return say_(status(rest[0] ?? need(here(process.cwd())[0]?.id, 'The session id')));
+    case 'status': return say_(status(latest(rest[0])));
     case 'say': return say_(await say(need(rest[0], 'The session id'), need(rest.slice(1).join(' '), 'What to say'), flags.as ? guest(flags.as) : 'you') === false ? 'Nothing is running there.' : `Said in ${rest[0]}. Follow it: sabha join ${rest[0]}`);
     case 'approve': return approve(need(rest[0], 'The session id'));
     case 'show': return say_(readNote(need(rest[0], 'The session id'), need(rest[1], 'The note name')));
     case 'stop': return say_(stop(need(rest[0], 'The session id')) ? `Stopping ${rest[0]}. Go on later: sabha join ${rest[0]}` : 'Nothing is running there.');
-    case 'move': move(need(rest[0], 'The session id'), process.cwd()); return say_(`${rest[0]} now works in ${process.cwd()}. Go on: sabha join ${rest[0]}`);
-    case 'log': return say_(readDiary(rest[0] ?? need(here(process.cwd())[0]?.id, 'The session id')));
+    case 'move': return say_(move(need(rest[0], 'The session id'), process.cwd()));
+    case 'report': return say_(need(saveReport(latest(rest[0]), stand(latest(rest[0])).cwd), 'A result of the team'));
+    case 'insights': return say_((rest[0] === 'all' ? ids() : [latest(rest[0])]).map(insightsText).join('\n'));
+    case 'log': return say_(readDiary(latest(rest[0])));
     case 'mcp': return serve(pkg.version);
     case 'team': return showTeam();
     case 'set': return configure(rest);

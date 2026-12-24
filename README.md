@@ -2,17 +2,23 @@
 
 One prompt, a whole team. sabha (सभा, an assembly that deliberates) brings the AI tools on your computer together on one piece
 of work: Claude, Codex, Gemini and any other command line AI. They think first on their own, question each other, vote for a
-lead, divide the work, build it, review each other's work and report to you. You watch one line per thought and speak up
-whenever you like.
+lead, divide the work, build it, review each other's work and report to you. You see one line per turn, the plan and the
+result; everything else is one command away. You speak up whenever you like.
 
 ```
-● Codex      objects    → Claude: Round decimal text using the third fractional digit, then split total paise
-                        into rupees and remainder so carries work.
+Discussion
+  ● Codex     → Claude: Round decimal text using the third digit, then split it (+2 more)
 ★ Codex leads: 2 of 3 votes
-  #1 ◆ Claude code, changes files, review by Codex
-     Create tiny dependency-free rupees.js and rupees.test.js.
-● Codex      wants fix  → Claude: #1 rupees.js:28 `node rupees.js 1 2` silently ignores 2.
-⠹ ◆ Claude 0:12  edits rupees.js
+
+Plan
+  #1  ◆ Claude    changes files: Create a tiny rupees.js and rupees.test.js.
+
+Work
+  ◆ Claude    ✓ #1 Wrote both files, 9 tests pass
+  ● Codex     checked #1: 1 point to fix
+────────────────────────────────────────────────────────────────────────────
+⠹ ◆ Claude   0:12  #1 edits rupees.js
+Working, 0 of 1 tasks done. You need not do anything; type to join in.
 › @claude write the README in Hindi first
 ```
 
@@ -43,16 +49,33 @@ and also a sonnet, no gemini") or press Enter: everybody takes part and they vot
 | `@codex why?` | the same for one member; one that is idle answers at once. If it asks a colleague for something, the lead gives that out as a task |
 | paste a long text | it stays one message, shown as `[paste 1: 18 lines]` until you press Enter |
 | `ok` | approves the plan. Nothing in your project changes before that, unless you started with `--yes` |
-| `/show claude-2` | the full text behind a line |
+| `/report` | the whole result, and the file it is saved in |
+| `/more` | everything the members said to each other since your last request; `/more all` from the beginning |
+| `/show claude-2` | one note of a member in full |
 | `/set lead=gemini` | also `team`, `rounds`, `talk`, `auto`, `score`, `wishes`; or just tell the team |
 | `/rate 4`, `/rate 2 #1` | your score for the result or for one task |
 | `/log` | who did what when, with every error; in full: `sabha log lotus-16` |
 | `/font +`, `/font -`, `/font 18` | bigger or smaller text, in the Mac's Terminal. Elsewhere use the keys of your terminal, usually Ctrl or Cmd with + and - |
 | `/stop`, `/quit` | stop the work (or just type `stop`); or leave and let it go on |
 
-Below the talk, every member has a line of its own: what it does right now and for how long, or what it waits for.
+Below the talk, every member has a line of its own while they work: what it does right now and for how long, or what it waits
+for. The line under it always says whether you have to do something.
 
-`sabha help` lists everything, also the exact form for scripts: `sabha --team claude/opus@high,codex@max --lead codex "..."`.
+`sabha help` has the few commands you need, `sabha help more` all of them, also the exact form for scripts: `sabha --team claude/opus@high,codex@max --lead codex "..."`.
+
+## The report
+
+After every result sabha writes `report-lotus-16.md` in your project folder: the newest result first, then what only you can
+decide, then the earlier results. It is the one file sabha writes there without asking. Its name holds the session's id, so it
+never replaces a report of your own. For a session of an older version: `sabha report lotus-16`.
+
+## It checks its own way of working
+
+After each request sabha looks through its log for wasted tokens, waiting and weak results: a task that needed many reviews, a
+turn lost to an error or a new message, a tool that was refused, a question nobody answered, a low score. That costs no tokens,
+as it is counted and not asked. The members may add one tip each when they give their scores. `sabha insights lotus-16` shows it
+with the time and tokens of each member and each kind of work; `sabha insights all` shows every session. The lead gets the three
+biggest points before it plans your next request, so that they do not happen again.
 
 ## One piece of work, one session
 
@@ -61,7 +84,8 @@ can use it: `sabha status lotus-16`, `sabha join lotus-16`, `sabha say lotus-16 
 session is still open joins that session, so the same work is not done twice.
 
 A session goes on in the folder where it began, wherever you join it from. To take it to another folder, stop it, go there and
-run `sabha move lotus-16`. The talk, the plan and the notes come along; files made before stay where they are.
+run `sabha move lotus-16`. The talk, the plan, the report and the files the team made come along. Files that were there before stay,
+and so do files made by a shell command, as sabha cannot tell whose they are. Nothing in the new folder is replaced.
 
 Desktop apps that cannot run commands reach it through MCP. Then "what is happening in lotus-16?" works there too. Apps do not
 know your terminal's `PATH`, so give them the full paths and the `PATH`:

@@ -2,6 +2,8 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { parseMember, team } from '../src/agents.js';
 import { expand, take } from '../src/input.js';
+import { insights, request } from '../src/report.js';
+import { brief } from '../src/view.js';
 import { rows, score, table } from '../src/scores.js';
 import { parse, write } from '../src/sutra.js';
 import { font } from '../src/view.js';
@@ -51,4 +53,34 @@ test('the text size is changed, or the person learns how', () => {
   process.env.TERM_PROGRAM = 'another';
   for (const change of ['+', '-', '18']) assert.throws(() => font(change), /Press (Cmd|Ctrl) and \+/);
   for (const change of ['', 'big', '-5', '1 2']) assert.throws(() => font(change), /Say \/font \+/);
+});
+
+test('insights are measured, and only where something went wrong', () => {
+  const log = [
+    { verb: 'STEP', step: 'open', goal: true }, { verb: 'STEP', step: 'work' }, { verb: 'TASK', task: '1', to: 'a' }, { verb: 'TASK', task: '2', to: 'b' },
+    { verb: 'TURN', agent: 'a', task: '1', tokens: { in: 10, cached: 0, out: 10 } }, { verb: 'TURN', agent: 'b', task: '1', tokens: { in: 500, cached: 0, out: 10 } },
+    { verb: 'REVIEW', task: '1', found: 5 }, { verb: 'REVIEW', task: '1', found: 2 }, { verb: 'REVIEW', task: '2', found: 0 },
+    { verb: 'LOST', agent: 'b', why: 'interrupted', ms: 5000 }, { verb: 'LOST', agent: 'a', why: 'error', error: 'limit reached' }, { verb: 'LOST', agent: 'a', why: 'stopped' },
+    { verb: 'ASK', who: 'a', to: 'b', text: 'really?' }, { verb: 'RATE', task: '2', score: 2, text: 'too thin' },
+    { verb: 'STEP', step: 'plan', goal: true }, { verb: 'TURN', agent: 'a', thread: 't', tokens: { in: 9e4, cached: 0, out: 1 } }, { verb: 'TURN', agent: 'a', thread: 't', tokens: { in: 5, cached: 9e4, out: 1 } }].map((e, i) => ({ ...e, n: i + 1 }));
+  assert.deepEqual(insights(request(log, 1)).problems.map((p) => p.slice(0, 44)), ['Tokens: #1 went through 2 reviews, which foun', 'Result: #2 by b was rated 2.0 of 5: too thin',
+    'Tokens: reviews and fixes took 96% of all ne', 'Sync: 1 turn had to start again because of a', 'Sync: a failed 1 time: limit reached', 'Sync: b never got to answer a: really?'].map((p) => p.slice(0, 44)));
+  assert.deepEqual(insights(request(log)).problems, [], 'the first turn has nothing in the cache yet');
+  assert.match(insights([...log, { verb: 'TURN', agent: 'a', thread: 't', tokens: { in: 5e4, cached: 6e3, out: 1 }, n: 99 }]).problems.join(), /a read its whole conversation anew in 1 turn \(50k\)/);
+  assert.deepEqual(request(log.slice(0, 5), 1), [], 'there is no request before the first');
+});
+
+test('the person sees one line for each turn, and the whole of a changed plan', () => {
+  const log = [
+    { who: 'sabha', verb: 'TURN', agent: 'a' }, { who: 'a', verb: 'FACT', to: 'all', text: 'less important' }, { who: 'a', verb: 'IDEA', to: 'all', text: 'the main thing' },
+    { who: 'sabha', verb: 'TURN', agent: 'a' }, { who: 'a', verb: 'TASK', to: 'b', task: '1', text: 'the old one' }, { who: 'a', verb: 'TASK', to: 'b', task: '2', text: 'not wanted' },
+    { who: 'sabha', verb: 'TURN', agent: 'a' }, { who: 'a', verb: 'DROP', to: 'all', task: '2', text: 'no' }, { who: 'a', verb: 'TASK', to: 'a', task: '3', edit: true, text: 'the new one' },
+    { who: 'sabha', verb: 'TURN', agent: 'b' }, { who: 'b', verb: 'FIX', to: 'a', task: '1', text: 'x' }, { who: 'b', verb: 'FIX', to: 'a', task: '1', text: 'y' },
+  ].map((e, i) => ({ ...e, n: i + 1 }));
+  const members = new Map([['a', { id: 'a', name: 'A', mark: '1', color: 1 }], ['b', { id: 'b', name: 'B', mark: '2', color: 2 }]]);
+  const text = brief(log, { id: 'x', members, events: log, defs: {}, cwd: '.' }).join('\n');
+  assert.match(text, /^ {2}1 A +the main thing \(\+1 more\)\n/);
+  assert.match(text, /not wanted[^]*Plan\n +#1 +2 B +the old one\n +#3 +1 A +changes files: the new one\n/);
+  assert.equal(text.match(/not wanted/g).length, 1, 'a dropped task is not in the new plan');
+  assert.match(text, /2 B +checked #1: 2 points to fix$/);
 });

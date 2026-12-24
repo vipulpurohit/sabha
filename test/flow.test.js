@@ -149,7 +149,7 @@ describe('sabha', { concurrency: 4 }, () => {
     await running;
     assert.equal(verbs(c.log(), 'MSG').length, 1, '"stop" is no message to discuss');
     await c.until(() => !fs.existsSync(path.join(c.root, 'home', 'sessions', id, 'lock')), 'the runner to end');
-    assert.match((await c.run('status', id)).out, /stopped at: Work/);
+    assert.match((await c.run('status', id)).out, /stopped at: Doing the tasks/);
     assert.match((await c.run('say', id, 'stop')).out, /Nothing is running/);
     assert.match((await c.run('log', id)).out, /stopped by you/);
     await c.run('say', id, '@all go on, use tabs');
@@ -179,6 +179,44 @@ describe('sabha', { concurrency: 4 }, () => {
     const [first] = c.calls().slice(before);
     assert.ok(!first.args.some((a) => /resume/.test(a)) && first.input.includes(`Project folder: ${to}`) && first.input.includes('do the slow job'), 'it knows the folder and what was said');
     assert.match((await c.run('status')).out, new RegExp(`Session ${id}`), 'the new folder finds its session');
+  });
+
+  test('the result is in one file, and a move brings what the team made but nothing of the person', async () => {
+    for (const cli of all) {
+      const c = computer([cli]);                                             // each CLI tells in its own way which files it made
+      fs.writeFileSync(path.join(c.project, 'mine.txt'), 'my own\n');
+      await c.run('build me something', '--yes');
+      const [id] = c.ids();
+      const from = c.project;
+      const name = `report-${id}.md`;
+      const text = fs.readFileSync(path.join(from, name), 'utf8');
+      assert.match(text, /# build me something[^]*## Result, [^]*all is done[^]*The full answer/, cli);
+      assert.match((await c.run('status', id)).out, new RegExp(`Full report: .*${name}`));
+      c.project = path.join(c.root, 'new home');
+      fs.mkdirSync(c.project);
+      if (cli === 'codex') fs.writeFileSync(path.join(c.project, 'out.txt'), 'already here\n');
+      const { out } = await c.run('move', id);
+      if (cli === 'codex') {
+        assert.match(out, /Not moved.*out\.txt/);
+        assert.equal(fs.readFileSync(path.join(c.project, 'out.txt'), 'utf8'), 'already here\n');
+      } else assert.match(out, new RegExp(`came along: out\\.txt, ${name}`), cli);
+      assert.deepEqual(fs.readdirSync(from).sort(), cli === 'codex' ? ['mine.txt', 'out.txt'] : ['mine.txt'], 'the person keeps their file');
+      assert.ok(fs.existsSync(path.join(c.project, name)));
+    }
+  });
+
+  test('sabha finds out itself what went wrong, and the lead hears of it', async () => {
+    const c = computer(all);
+    await c.run('build me something', '--yes', '--lead', 'claude');
+    const [id] = c.ids();
+    const { out } = await c.run('insights', id);
+    assert.match(out, /Tokens: gemini reached \d times? for a tool it may not use/);
+    assert.match(out, /What the members say[^]*codex: the file list was missing/);
+    assert.match(out, /\| Reviews \| 2 \| .* \| \d+ \| 2k \| 40 \|/);
+    assert.equal(fs.readFileSync(path.join(c.root, 'home', 'sessions', id, 'insights.md'), 'utf8').trim(), out.trim());
+    assert.ok(!c.calls().some((x) => x.input.includes('Measured in the last round')), 'the first request has no past');
+    await c.run('say', id, 'and one more thing');
+    await c.until(() => c.calls().some((x) => /YOU LEAD[^]*Measured in the last round[^]*gemini reached/.test(x.input)), 'the lead hears of it');
   });
 
   test('the person can change the lead in their own words', async () => {

@@ -4,7 +4,7 @@
 export const VERBS = {
   IDEA: 'suggests', FACT: 'found', ASK: 'asks', ANS: 'answers', OK: 'agrees', NO: 'objects', DEF: 'coins', CAN: 'offers', VOTE: 'votes',
   PLAN: 'decides', TASK: 'task', DROP: 'cancels', TALK: 'asks all', SAY: 'reports', SET: 'sets',
-  DONE: 'finished', STUCK: 'is stuck', FIX: 'wants fix', RATE: 'rates',
+  DONE: 'finished', STUCK: 'is stuck', FIX: 'wants fix', RATE: 'rates', TIP: 'advises',
 };
 
 export const GRAMMAR = `LANGUAGE (Sutra). Send only lines of this form, one thought each:

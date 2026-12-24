@@ -33,7 +33,12 @@ const claude = {
     ...(level ? ['--effort', level] : []), ...(model ? ['--model', model] : []), ...(thread ? ['--resume', thread] : [])],
   read(e) {
     if (e.type === 'system' && e.subtype === 'init') return { thread: e.session_id, model: e.model };
-    if (e.type === 'result') return e.is_error ? { error: e.result ?? e.subtype } : { text: e.result };
+    if (e.type === 'result') {
+      const u = e.usage ?? {};
+      return { ...(e.is_error ? { error: e.result ?? e.subtype } : { text: e.result }), denied: e.permission_denials?.length,
+        tokens: [(u.input_tokens ?? 0) + (u.cache_creation_input_tokens ?? 0), u.cache_read_input_tokens, u.output_tokens] };
+    }
+    if (e.tool_use_result?.type === 'create') return { made: [e.tool_use_result.filePath] };
     const use = e.type === 'assistant' && e.message.content.findLast((c) => c.type === 'tool_use');
     return use ? { doing: doing(use.name, use.input) } : {};
   },
@@ -52,6 +57,8 @@ const codex = {
     if (e.type === 'thread.started') return { thread: e.thread_id };
     if (e.type === 'turn.failed' || e.type === 'error') return { error: e.error?.message ?? e.message ?? JSON.stringify(e) };
     if (e.type === 'item.completed' && e.item.type === 'agent_message') return { text: e.item.text };
+    if (e.type === 'turn.completed' && e.usage) return { tokens: [e.usage.input_tokens - e.usage.cached_input_tokens, e.usage.cached_input_tokens, e.usage.output_tokens] };
+    if (e.type === 'item.completed' && e.item.type === 'file_change') return { made: e.item.changes?.filter((c) => c.kind === 'add').map((c) => c.path) };
     if (e.type === 'item.completed' && e.item.type === 'web_search') return { doing: doing('web_search', e.item) }; // only now it says what it looked for
     if (e.type !== 'item.started') return {};
     if (e.item.type === 'command_execution') return { doing: `runs ${short(e.item.command.replace(/^\S*sh -lc ['"]?/, ''))}` };
@@ -84,11 +91,13 @@ const antigravity = {
   read(e) {
     if (e.event === 'init') return { thread: e.conversation_id };
     if (e.event === 'result') {
-      const { status, response, error, denied_actions: denied } = e.result;
-      if (status === 'SUCCESS' && response) return { text: response };
-      return { error: error || 'it gave no answer', refused: denied?.map((d) => d.display_name ?? d.action).join(', ') };
+      const { status, response, error, denied_actions: denied, usage: u } = e.result;
+      const cost = { denied: denied?.length, tokens: u && [u.input_tokens, u.cache_read_tokens, u.output_tokens] };
+      if (status === 'SUCCESS' && response) return { ...cost, text: response };
+      return { ...cost, error: error || 'it gave no answer', refused: denied?.map((d) => d.display_name ?? d.action).join(', ') };
     }
     const s = e.step_update;
+    if (s?.tool_name === 'write_file' && s.state === 'DONE') return { made: [s.tool_info?.parameters?.Path] };
     return s?.tool_name && s.state === 'ACTIVE' ? { doing: doing(s.tool_name, s.tool_info?.parameters) } : {};
   },
   models: async (bin) => (await output(bin, ['models'])).split('\n').map((l) => l.split('\t')[0].trim()).filter((m) => /^[\w.-]+$/.test(m)),
@@ -177,7 +186,7 @@ function kill(child) {
   }
 }
 
-/** One turn of one member. Resolves to {text, thread, model}; rejects with a reason the person can read. */
+/** One turn of one member. Resolves to {text, thread, model}; rejects with a reason the person can read. `spent` adds up what it cost, also when it fails. */
 export async function run(member, prompt, options) {
   for (let refusals = 0; ; refusals++) {
     try {
@@ -191,7 +200,7 @@ export async function run(member, prompt, options) {
   }
 }
 
-function once(member, prompt, { thread, edit = false, cwd, notes, session, onDoing = () => {}, signal, limit = 30 * 60_000 }) {
+function once(member, prompt, { thread, edit = false, cwd, notes, session, onDoing = () => {}, spent = { tokens: [0, 0, 0], denied: 0, made: [] }, signal, limit = 30 * 60_000 }) {
   return new Promise((resolve, reject) => {
     const args = member.args({ thread, edit, level: member.level, model: member.model, notes });
     // npm installs a .cmd file on Windows, which only a shell can start
@@ -216,6 +225,9 @@ function once(member, prompt, { thread, edit = false, cwd, notes, session, onDoi
       }
       const news = member.read(event);
       if (news.doing) onDoing(news.doing);
+      news.tokens?.forEach((n, i) => { spent.tokens[i] += n || 0; });
+      spent.denied += news.denied ?? 0;
+      spent.made.push(...(news.made ?? []));
       for (const key of ['text', 'thread', 'model', 'error', 'refused']) if (news[key]) got[key] = news[key];
     };
     child.stdout.setEncoding('utf8').on('data', (d) => {

@@ -40,7 +40,13 @@ const steps = {
       Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 25_000);
       return 'DONE>all #1 finished without hearing';
     }
-    if (mayWrite) fs.writeFileSync('out.txt', 'made by a fake\n');
+    if (mayWrite) {
+      fs.writeFileSync('out.txt', 'made by a fake\n');
+      fs.writeFileSync('mine.txt', 'changed by a fake\n');
+      if (me === 'claude') for (const [f, type] of [['out.txt', 'create'], ['mine.txt', 'update']]) print({ type: 'user', tool_use_result: { type, filePath: path.resolve(f) } });
+      if (me === 'codex') print({ type: 'item.completed', item: { type: 'file_change', changes: [{ path: path.resolve('out.txt'), kind: 'add' }, { path: path.resolve('mine.txt'), kind: 'update' }] } });
+      if (me === 'gemini') for (const f of ['out.txt', 'mine.txt']) print({ event: 'step_update', step_update: { tool_name: 'write_file', state: 'DONE', tool_info: { parameters: { Path: path.resolve(f) } } } });
+    }
     return `DONE>all #1 made it${/use tabs/.test(memory) ? ' with tabs' : ''}`;
   },
   'REVIEW task': () => {
@@ -50,12 +56,13 @@ const steps = {
     return 'FIX>claude out.txt:1 no line for me';
   },
   'The review by': () => 'DONE>all fixed it',
-  'SCORES.': () => [...input.slice(input.lastIndexOf('SCORES.')).matchAll(/#(\d+) by (\w+)/g)].map(([, n, who]) => `RATE>${who} #${n} 4 good work`).join('\n') || 'RATE>codex 5 clear',
+  'SCORES.': () => ([...input.slice(input.lastIndexOf('SCORES.')).matchAll(/#(\d+) by (\w+)/g)].map(([, n, who]) => `RATE>${who} #${n} 4 good work`).join('\n') || 'RATE>codex 5 clear').concat(me === 'codex' ? '\nTIP>all the file list was missing' : ''),
   'YOU spoke to you by name': () => `ANS>you because it is simple${/get codex to/.test(input) ? '\nTASK>codex please redo the costs' : ''}`,
 };
 const at = Object.keys(steps).map((k) => [memory.lastIndexOf(k), k]).sort((a, b) => b[0] - a[0])[0][1];
 const text = fails ? '' : steps[at]();
 
-if (me === 'claude') print(fails ? { type: 'result', is_error: true, result: 'usage limit reached' } : { type: 'result', is_error: false, result: text });
+if (me === 'claude') print(fails ? { type: 'result', is_error: true, result: 'usage limit reached' } : { type: 'result', is_error: false, result: text, usage: { input_tokens: 10, cache_creation_input_tokens: 90, cache_read_input_tokens: 1000, output_tokens: 20 } });
 if (me === 'codex') print(fails ? { type: 'turn.failed', error: { message: 'usage limit reached' } } : { type: 'item.completed', item: { type: 'agent_message', text } });
-if (me === 'gemini') print({ event: 'result', result: fails ? { status: 'ERROR', error: 'usage limit reached' } : { status: 'SUCCESS', response: text } });
+if (me === 'codex' && !fails) print({ type: 'turn.completed', usage: { input_tokens: 1100, cached_input_tokens: 1000, output_tokens: 20 } });
+if (me === 'gemini') print({ event: 'result', result: fails ? { status: 'ERROR', error: 'usage limit reached' } : { status: 'SUCCESS', response: text, usage: { input_tokens: 100, cache_read_tokens: 1000, output_tokens: 20 } } });

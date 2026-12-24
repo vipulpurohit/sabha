@@ -1,14 +1,16 @@
 // What a person, or a tool on their behalf, can do with a session from anywhere: speak, approve, stop, ask how it stands.
 import { spawn } from 'node:child_process';
 import fs from 'node:fs';
+import path from 'node:path';
 import { available, team } from './agents.js';
+import { insights, reportName, request, results } from './report.js';
 import { config, dir, HOME, ids, post, projectRoot, read, readLive, running } from './store.js';
 import { fold, setting } from './team.js';
 import { write } from './sutra.js';
 
 const YES = /^(ok(ay)?|y(es)?|approved?|go( ahead)?|start|haan?|theek hai)[.! ]*$/i;
 const STOP = /^(stop|ruko)( (all|everything|everyone|now))?[.! ]*$/i;
-export const STEPS = { open: 'First thoughts', cross: 'Cross-questions', plan: 'The lead decides', gate: 'Waiting for your approval', work: 'Work', score: 'Scores', wait: 'Your turn' };
+export const STEPS = { open: 'First thoughts', cross: 'Discussion', plan: 'Planning', gate: 'Waiting for your approval', work: 'Doing the tasks', score: 'Rating each other', wait: 'Your turn' };
 
 export function stand(id) {
   const s = fold(read(id));
@@ -68,12 +70,29 @@ export function stop(id) {
   return true;
 }
 
-/** From now on the session works in another folder. What was said and noted stays with it; files stay where they are. */
+/** From now on the session works in another folder. The files the team made come along; everything else stays where it is. */
 export function move(id, cwd) {
-  const from = stand(id).cwd;
-  if (from === cwd) throw new Error(`Session ${id} already works in ${cwd}. Go to the new folder first, then move it.`);
-  if (running(id)) throw new Error(`The team is at work in ${from}. Stop it first: sabha stop ${id}`);
-  post(id, { who: 'sabha', verb: 'FOLDER', cwd, root: projectRoot(cwd), text: `YOU moved this session to ${cwd}. Work there from now on. Files made before are still in ${from}.` });
+  const s = stand(id);
+  if (s.cwd === cwd) throw new Error(`Session ${id} already works in ${cwd}. Go to the new folder first, then move it.`);
+  if (s.running) throw new Error(`The team is at work in ${s.cwd}. Stop it first: sabha stop ${id}`);
+  const brought = [], left = [];
+  for (const file of [...s.made, reportName(id)]) {
+    const [from, to] = [path.join(s.cwd, file), path.join(cwd, file)];
+    if (!fs.existsSync(from)) continue;
+    try {
+      fs.mkdirSync(path.dirname(to), { recursive: true });
+      fs.copyFileSync(from, to, fs.constants.COPYFILE_EXCL);                 // never over a file that is already there; and it works between disks
+      fs.unlinkSync(from);
+      brought.push(file);
+    } catch {
+      left.push(file);
+    }
+  }
+  const names = (list) => list.slice(0, 20).join(', ') + (list.length > 20 ? ` and ${list.length - 20} more` : '');
+  post(id, { who: 'sabha', verb: 'FOLDER', cwd, root: projectRoot(cwd), brought: brought.filter((f) => f !== reportName(id)),
+    text: `YOU moved this session to ${cwd}. Work there from now on. ${brought.length ? `These files came along: ${names(brought)}. ` : ''}Everything else is still in ${s.cwd}.` });
+  return [`${id} now works in ${cwd}.`, ...(brought.length ? [`Files that came along: ${names(brought)}`] : []),
+    ...(left.length ? [`Not moved, because the new folder has its own or it could not be written: ${names(left)}. They are still in ${s.cwd}`] : []), `Go on: sabha join ${id}`].join('\n');
 }
 
 export function rate(id, score, task) {
@@ -104,8 +123,9 @@ export function status(id) {
   const s = stand(id);
   const members = faces(s);
   const live = Object.entries(readLive(id)).map(([m, l]) => `  ${m}: ${l.doing} (${clock(l.since)})`);
-  const tasks = [...s.tasks.values()].map((t) => `  #${t.id} ${t.to} [${t.status}${t.passed ? ', review passed' : t.passed === false ? ', review wants a fix' : ''}] ${first(t.result ?? t.text, 160)}`);
-  const answer = events.findLast((e) => e.verb === 'SAY');
+  const tasks = [...s.tasks.values()].map((t) => `  #${t.id} ${t.to} [${t.status}${t.passed ? ', review passed' : t.passed === false ? (t.closed ? ', closed by the lead with review points open' : ', review wants a fix') : ''}] ${first(t.result ?? t.text, 160)}`);
+  const answer = results(events).at(-1);
+  const { problems } = insights(request(events));
   return [
     `Session ${id}: ${phase(s)}. Last news ${ago(events.at(-1).at)}.`,
     `Goal: ${first(s.goal, 400)}`,
@@ -113,8 +133,10 @@ export function status(id) {
     `Team: ${[...members.values()].map((m) => `${m.name} (${m.model ?? 'default model'}, ${m.level ?? 'default'} effort${m.id === s.lead ? ', lead' : ''})`).join('; ')}`,
     ...(live.length ? ['Right now:', ...live] : []),
     ...(tasks.length ? ['Tasks:', ...tasks] : []),
-    ...(answer ? [`Latest result: ${answer.text}${answer.see ? ` (full text: sabha show ${id} ${answer.see})` : ''}`] : []),
-    'Latest messages:', ...events.filter((e) => (e.text || e.verb === 'MSG') && e.verb !== 'RATE').slice(-10).map((e) => `  ${first(write(e), 260)}`),
+    ...(answer ? [`Latest result, ${ago(answer.at)}${s.running && s.step !== 'score' ? ' (the team is working on a newer one)' : ''}: ${[...answer.says, ...answer.asks].join(' ')}`] : []),
+    ...(fs.existsSync(path.join(s.cwd, reportName(id))) ? [`Full report: ${path.join(s.cwd, reportName(id))}`] : answer?.see ? [`Full text: sabha show ${id} ${answer.see}`] : []),
+    ...(problems.length ? [`How the team worked: ${problems.length} ${problems.length === 1 ? 'point' : 'points'} to improve, see: sabha insights ${id}`] : []),
+    'Latest messages:', ...events.filter((e) => (e.text || e.verb === 'MSG') && !['RATE', 'TIP'].includes(e.verb)).slice(-10).map((e) => `  ${first(write(e), 260)}`),
     `This work already has its session: join it instead of starting it again. Watch and speak: sabha join ${id}. One message: sabha say ${id} "..."`,
   ].join('\n');
 }
