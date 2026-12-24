@@ -158,7 +158,7 @@ describe('sabha', { concurrency: 4 }, () => {
     assert.match((await c.run('move', id)).out, /now works in .*new home/);
     const before = c.calls().length;
     await c.run('say', id, 'go on, use tabs');
-    await c.until(() => verbs(c.log(), 'SAY').length, 'the result');
+    await c.until(() => c.log().at(-1).step === 'wait', 'the end');
     assert.ok(fs.existsSync(path.join(to, 'out.txt')) && !fs.existsSync(path.join(from, 'out.txt')), 'the work is done in the new folder');
     const [first] = c.calls().slice(before);
     assert.ok(!first.args.some((a) => /resume/.test(a)) && first.input.includes(`Project folder: ${to}`) && first.input.includes('do the slow job'), 'it knows the folder and what was said');
