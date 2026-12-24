@@ -62,9 +62,10 @@ test('insights are measured, and only where something went wrong', () => {
     { verb: 'REVIEW', task: '1', found: 5 }, { verb: 'REVIEW', task: '1', found: 2 }, { verb: 'REVIEW', task: '2', found: 0 },
     { verb: 'LOST', agent: 'b', why: 'interrupted', ms: 5000 }, { verb: 'LOST', agent: 'a', why: 'error', error: 'limit reached' }, { verb: 'LOST', agent: 'a', why: 'stopped' },
     { verb: 'ASK', who: 'a', to: 'b', text: 'really?' }, { verb: 'RATE', task: '2', score: 2, text: 'too thin' },
+    { verb: 'TASK', task: '3', to: 'a' }, { verb: 'DROP', task: '3', text: 'never begun' }, { verb: 'DROP', task: '2', text: 'not begun either' }, { verb: 'DROP', task: '1', text: 'not needed' },
     { verb: 'STEP', step: 'plan', goal: true }, { verb: 'TURN', agent: 'a', thread: 't', tokens: { in: 9e4, cached: 0, out: 1 } }, { verb: 'TURN', agent: 'a', thread: 't', tokens: { in: 5, cached: 9e4, out: 1 } }].map((e, i) => ({ ...e, n: i + 1 }));
   assert.deepEqual(insights(request(log, 1)).problems.map((p) => p.slice(0, 44)), ['Tokens: #1 went through 2 reviews, which foun', 'Result: #2 by b was rated 2.0 of 5: too thin',
-    'Tokens: reviews and fixes took 96% of all ne', 'Sync: 1 turn had to start again because of a', 'Sync: a failed 1 time: limit reached', 'Sync: b never got to answer a: really?'].map((p) => p.slice(0, 44)));
+    'Tokens: reviews and fixes took 96% of all ne', 'Sync: 1 turn had to start again because of a', 'Sync: a failed 1 time: limit reached', 'Sync: b never got to answer a: really?', 'Tokens: #1 was dropped after 2 turns: not needed'].map((p) => p.slice(0, 44)));
   assert.deepEqual(insights(request(log)).problems, [], 'the first turn has nothing in the cache yet');
   assert.match(insights([...log, { verb: 'TURN', agent: 'a', thread: 't', tokens: { in: 5e4, cached: 6e3, out: 1 }, n: 99 }]).problems.join(), /a read its whole conversation anew in 1 turn \(50k\)/);
   assert.deepEqual(request(log.slice(0, 5), 1), [], 'there is no request before the first');

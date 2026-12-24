@@ -86,7 +86,9 @@ export function insights(events) {
     problems.push(`Tokens: ${who} reached ${count(sum(list, (e) => e.refused), 'time')} for a tool it may not use. Give it work that needs none, or say so in the task.`);
   }
   for (const e of events) {
-    if (e.verb === 'STUCK' || e.verb === 'DROP') problems.push(`Result: #${e.task} was not done: ${e.text}`);
+    if (e.verb === 'STUCK') problems.push(`Result: #${e.task} was not done: ${e.text}`);
+    const wasted = e.verb === 'DROP' && turns.filter((t) => t.task === e.task && t.n < e.n);        // dropped before anybody began is just a better plan
+    if (wasted?.length) problems.push(`Tokens: #${e.task} was dropped after ${count(wasted.length, 'turn')}: ${e.text}`);
     if (e.verb === 'ASK' && turns.some((t) => t.agent === e.to) && !turns.some((t) => t.agent === e.to && t.n > e.n)) problems.push(`Sync: ${e.to} never got to answer ${e.who}: ${e.text}`);
   }
   return { problems, tips: events.filter((e) => e.verb === 'TIP').map((e) => `${e.who}: ${e.text}`), turns };
