@@ -255,10 +255,11 @@ async function session(id, signal, ears) {
       const apart = !!(edit && member.apart);
       const kept = s.threads[member.id + (apart ? ' apart' : '')];
       const thread = carry ? carry.thread : kept?.id;
-      const seen = thread ? carry?.seen ?? kept.seen : 0;
-      const news = events.filter((e) => e.n > seen && !['RATE', 'TIP', 'ERROR', 'STEP'].includes(e.verb) && e.text && !(thread && e.who === member.id && !!e.apart === apart)).map(write);
-      const prompt = [thread ? '' : intro(s, member, members, tab, names, dir(id, 'notes')), news.length ? `NEW MESSAGES\n${news.join('\n')}` : '',
-        carry?.seen ? 'YOU spoke while you were working, so your turn was interrupted. Take the message above into account, check the state of your last\nstep, and go on with your turn:' : '', stepText].filter(Boolean).join('\n\n');
+      const known = !!thread && thread === kept?.id;                        // only a finished turn proves that its tool has kept what we sent
+      const seen = known ? kept.seen : 0;
+      const news = events.filter((e) => e.n > seen && !['RATE', 'TIP', 'ERROR', 'STEP'].includes(e.verb) && e.text && !(known && e.who === member.id && !!e.apart === apart)).map(write);
+      const prompt = [known ? '' : intro(s, member, members, tab, names, dir(id, 'notes')), news.length ? `NEW MESSAGES\n${news.join('\n')}` : '',
+        carry?.thread ? 'YOU spoke while you were working, so your turn was interrupted. You may have read some of the messages above already. Take the new one\ninto account, check the state of your last step, and go on with your turn:' : '', stepText].filter(Boolean).join('\n\n');
       const since = Date.now();
       const own = new AbortController();
       turns.set(member.id, { upto: events.at(-1).n, interrupt: () => own.abort() });
@@ -268,11 +269,11 @@ async function session(id, signal, ears) {
         writeLive(id, live);
         diary(id, member.id, `${task ? `#${task} ` : ''}${doing}`);
       };
-      now(carry?.seen ? 'reads your message' : 'thinks');
+      now(carry?.thread ? 'reads your message' : 'thinks');
       const spent = { tokens: [0, 0, 0], denied: 0, made: [] };
       const cost = () => {
         const total = member.running && spent.tokens.some(Boolean) ? [...spent.tokens] : undefined;
-        const before = total && thread ? events.findLast((e) => e.thread === thread && e.total)?.total ?? total : [0, 0, 0]; // unknown in a conversation from before 0.2.1: then this turn is not measured
+        const before = total && known ? events.findLast((e) => e.thread === thread && e.total)?.total ?? total : [0, 0, 0]; // unknown in a conversation from before 0.2.1: then this turn is not measured
         const [fresh, cached, out] = spent.tokens.map((n, i) => Math.max(0, n - before[i]));
         const made = [...new Set(spent.made.map((f) => created(s.cwd, f, since)).filter(Boolean))];
         return { ms: Date.now() - since, ...(task ? { task } : {}), ...(total ? { total } : {}), ...(fresh + out ? { tokens: { in: fresh, cached, out } } : {}), ...(spent.denied ? { refused: spent.denied } : {}), ...(made.length ? { made } : {}) };
@@ -296,7 +297,7 @@ async function session(id, signal, ears) {
         post(id, { who: 'sabha', verb: 'LOST', agent: member.id, thread: e.thread, why: signal.aborted ? 'stopped' : own.signal.aborted ? 'interrupted' : 'error', error: e.message, ...cost() });
         if (signal.aborted) return null;
         if (own.signal.aborted) {
-          carry = { thread: e.thread, seen: e.thread ? events.at(-1).n : 0 };
+          carry = { thread: e.thread };
           continue;
         }
         if (thread && !(carry && !carry.thread) && Date.now() - since < 30_000) {

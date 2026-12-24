@@ -11,6 +11,7 @@ Problems found while using sabha for real work, most important first. `sabha ins
 | 3 | **`/font` is forgotten** when the window closes. | Remember the size, if the person wants that. |
 | 4 | **The files under Releases are still 0.1.1.** | Publish a new release after the next round of fixes. |
 | 5 | **Files made by a shell command are not known as the team's,** so `sabha move` leaves them behind. Only files made with the tools' own editing are recorded. | Compare the folder before and after a turn, if this happens in real use. |
+| 6 | **A member does not know the numbers of its own messages,** so it cannot tell what a colleague means by `^13` when 13 is its own. Found by a tip in `sabha insights`. | Tell it the numbers of its lines in its next turn. |
 
 Not tested yet: pasting in a real Windows or Linux terminal, and the MCP connection inside the reopened desktop apps.
 
@@ -18,6 +19,7 @@ Not tested yet: pasting in a real Windows or Linux terminal, and the MCP connect
 
 | Version | Problem |
 |---|---|
+| 0.2.2 | A message of the person just after a turn began made Gemini lose what it was about to read: stopped after 3 s it remembers nothing of that turn (Claude and Codex do). In a real session it stood still until a review was sent again. Now all of it is sent again |
 | 0.2.1 | Each task that changed files made Claude read its whole conversation twice. It has a second conversation for editing now: the same six calls took 39k new tokens instead of 221k. Codex and Gemini never had this |
 | 0.2.1 | A lead that could only read while planning thought that it could never write. It gave its own work to others, and once did none of it. Found by the members' tips in `sabha insights` |
 | 0.2.1 | One `>` too many in a task made sabha take `+edit` as plain text, so the task could not write anything |

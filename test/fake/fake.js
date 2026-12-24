@@ -32,7 +32,7 @@ const steps = {
   'YOU LEAD': () => {
     if (/has not started/.test(input)) return 'TASK>codex #1 kind:research redo the costs';
     if (/question for codex/.test(memory) && !/CROSS-QUESTIONS/.test(memory)) return 'ASK>codex is it safe?';
-    if (/slow job/.test(memory) && !/Tasks:/.test(input)) return 'TASK>claude #1 kind:code +edit do the slow job';
+    if (/slow job/.test(memory) && !/Tasks:/.test(input)) return `TASK>${/slow job for gemini/.test(memory) ? 'gemini' : 'claude'} #1 kind:code +edit do the slow job`;
     if (/let gemini lead/.test(memory)) return 'SET lead=gemini';
     if (!/Tasks:/.test(input)) return 'PLAN>all small first\nTASK>claude #7 kind:code +edit review:gemini write out.txt\nTASK>gemini #8 kind:research after:#7 read out.txt';
     return 'SAY>you all is done\n---\nThe full answer';

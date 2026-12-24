@@ -123,6 +123,22 @@ describe('sabha', { concurrency: 4 }, () => {
     await running;
   });
 
+  test('an interrupted turn gets its messages again, as its tool may have been stopped before it kept them', async () => {
+    await Promise.all(['claude', 'gemini'].map(async (who) => {                // Claude begins its conversation for editing here, Gemini is in the middle of its only one
+      const c = computer(all);
+      const running = c.run(`do the slow job for ${who}`, '--lead', 'codex', '--yes', '--rounds', '0');
+      await c.until(() => c.calls().some((x) => x.input.includes('YOUR TASK')), 'the slow task');
+      await c.run('say', c.ids()[0], `@${who} use tabs`);
+      await c.until(() => c.calls().some((x) => x.input.includes('your turn was interrupted')), 'the turn to go on');
+      const again = c.calls().find((x) => x.input.includes('your turn was interrupted'));
+      assert.equal(again.own, c.calls().find((x) => x.me === who && x.input.includes('YOUR TASK')).own, 'in the same conversation');
+      assert.match(again.input, new RegExp(`codex TASK>${who} #1[^]*YOU>${who}: use tabs`), `${who} gets what it had not read for certain, and the new message`);
+      assert.equal(again.input.includes('LANGUAGE (Sutra)'), who === 'claude', 'the rules only if the conversation had just begun');
+      assert.equal(again.input.includes(`do the slow job for ${who}`), who === 'claude', 'and nothing from finished turns');
+      await running;
+    }));
+  });
+
   test('what one member asks of another gets done', async () => {
     const c = computer(all);
     await c.run('a question for codex', '--lead', 'claude', '--rounds', '0', '--yes');
