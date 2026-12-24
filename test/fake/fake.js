@@ -28,6 +28,8 @@ const steps = {
   'FIRST THOUGHTS': () => `Some words before the lines.\n- **IDEA>all** ${me} would start small\nASK>codex why not $uq?\nDEF $uq = the upload queue\nCAN>all my part\nVOTE>${me === 'codex' ? 'claude' : 'codex'} fits best\n---\nLong detail of ${me}`,
   'CROSS-QUESTIONS': () => 'OK>all ^4 agreed',
   'YOU LEAD': () => {
+    if (/has not started/.test(input)) return 'TASK>codex #1 kind:research redo the costs';
+    if (/question for codex/.test(memory) && !/CROSS-QUESTIONS/.test(memory)) return 'ASK>codex is it safe?';
     if (/slow job/.test(memory) && !/Tasks:/.test(input)) return 'TASK>claude #1 kind:code +edit do the slow job';
     if (/let gemini lead/.test(memory)) return 'SET lead=gemini';
     if (!/Tasks:/.test(input)) return 'PLAN>all small first\nTASK>claude #7 kind:code +edit review:gemini write out.txt\nTASK>gemini #8 kind:research after:#7 read out.txt';
@@ -49,7 +51,7 @@ const steps = {
   },
   'The review by': () => 'DONE>all fixed it',
   'SCORES.': () => [...input.slice(input.lastIndexOf('SCORES.')).matchAll(/#(\d+) by (\w+)/g)].map(([, n, who]) => `RATE>${who} #${n} 4 good work`).join('\n') || 'RATE>codex 5 clear',
-  'YOU spoke to you by name': () => 'ANS>you because it is simple',
+  'YOU spoke to you by name': () => `ANS>you because it is simple${/get codex to/.test(input) ? '\nTASK>codex please redo the costs' : ''}`,
 };
 const at = Object.keys(steps).map((k) => [memory.lastIndexOf(k), k]).sort((a, b) => b[0] - a[0])[0][1];
 const text = fails ? '' : steps[at]();

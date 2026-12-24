@@ -40,7 +40,7 @@ and also a sonnet, no gemini") or press Enter: everybody takes part and they vot
 | While they work | |
 |---|---|
 | just type | everybody at work stops, reads it and goes on with it in mind; then the lead adjusts the plan |
-| `@codex why?` | the same for one member; one that is idle answers at once |
+| `@codex why?` | the same for one member; one that is idle answers at once. If it asks a colleague for something, the lead gives that out as a task |
 | paste a long text | it stays one message, shown as `[paste 1: 18 lines]` until you press Enter |
 | `ok` | approves the plan. Nothing in your project changes before that, unless you started with `--yes` |
 | `/show claude-2` | the full text behind a line |

@@ -115,6 +115,22 @@ describe('sabha', { concurrency: 4 }, () => {
     await running;
   });
 
+  test('what one member asks of another gets done', async () => {
+    const c = computer(all);
+    await c.run('a question for codex', '--lead', 'claude', '--rounds', '0', '--yes');
+    const log = c.log();
+    const ask = log.findIndex((e) => e.who === 'claude' && e.verb === 'ASK' && e.text === 'is it safe?');
+    assert.ok(log.slice(ask).some((e) => e.verb === 'TURN' && e.agent === 'codex'), 'the lead asks, codex answers');
+    const [id] = c.ids();
+    await c.until(() => c.log().at(-1).step === 'wait', 'the first end');
+    await c.run('say', id, '@claude get codex to redo the costs');
+    await c.until(() => verbs(c.log(), 'DONE').some((e) => e.who === 'codex') && c.log().at(-1).step === 'wait', 'the work of codex');
+    assert.equal(verbs(c.log(), 'SAY').length, 2, 'and the person gets the result');
+    await c.run('say', id, '@claude why?');
+    await c.until(() => c.log().at(-1).verb === 'HEARD', 'a plain answer');
+    assert.equal(verbs(c.log(), 'SAY').length, 2, 'a plain answer starts no work');
+  });
+
   test('a member that fails is replaced and the work goes on', async () => {
     const c = computer(all, { FAKE_FAILS: 'claude' });
     const r = await c.run('build me something', '--lead', 'claude', '--yes');

@@ -20,16 +20,19 @@ export const SETTINGS = {
 
 /** Where a session stands, from its log. */
 export function fold(events) {
-  const s = { step: 'wait', stepAt: 0, round: 0, wave: 0, set: {}, lead: null, tasks: new Map(), threads: {}, seen: {}, turns: {}, spoke: {}, out: {}, heard: 0, defs: {}, said: [] };
+  const s = { step: 'wait', stepAt: 0, round: 0, wave: 0, set: {}, lead: null, tasks: new Map(), threads: {}, seen: {}, turns: {}, spoke: {}, out: {}, heard: 0, defs: {}, said: [], asked: null, aside: null };
   for (const e of events) {
     if (e.verb === 'START') Object.assign(s, { cwd: e.cwd, root: e.root, at: e.at });
     else if (e.verb === 'FOLDER') Object.assign(s, { cwd: e.cwd, root: e.root, threads: {} }); // some tools keep a conversation per folder, so all start anew from the log
     else if (e.verb === 'STEP') {
       Object.assign(s, { step: e.step, stepAt: e.n, round: e.round ?? 0, wave: e.wave ?? 0, heard: e.upto ?? s.heard });
       if (e.step === 'open') s.opened = true;
+      s.about = e.asked;
+      if (e.step === 'plan') s.asked = null;
       if (e.step === 'wait') s.approved = false;
     } else if (e.verb === 'TURN') {
       s.threads[e.agent] = e.thread;
+      s.aside = e.aside ? e.agent : null;
       s.seen[e.agent] = e.seen;
       s.spoke[e.agent] = e.n;
       delete s.out[e.agent];
@@ -52,6 +55,8 @@ export function fold(events) {
       if (e.verb === 'MOVE') t.to = e.to;
       if (e.verb === 'REVIEW') t.passed = e.ok;
     }
+    // what a member asks of a colleague while it answers the person: nobody has a turn to do it, so the lead must give it out
+    if (s.aside && s.aside === e.who && ['ASK', 'IDEA'].includes(e.verb) && !['all', 'you', e.who].includes(e.to)) s.asked = { n: e.n, who: e.who, to: e.to };
     const def = definition(e);
     if (def) s.defs[def[0]] = def[1];
   }
@@ -100,8 +105,8 @@ of trusting them. Change nothing. If there is nothing to add, one OK line is eno
 function planStep(s, members, { last, news, talk }) {
   const left = [...s.tasks.values()].filter((t) => t.status === 'todo');
   const state = [...s.tasks.values()].filter((t) => t.status !== 'dropped').map((t) => `#${t.id} ${t.to}: ${t.status}${t.passed === false ? ', review still wants a fix' : t.passed ? ', review passed' : ''}`);
-  return `YOU LEAD. ${s.wave === 0 && s.round === 0 && news ? 'There is a new message from YOU, and only you were asked so far.' : s.wave ? 'Here is the update on the work.' : 'The discussion is over: weigh it and decide.'}
-${state.length ? `Tasks: ${state.join('; ')}\n` : ''}${left.length ? 'Tasks still to do go on by themselves; cancel one with DROP #id reason.\n' : ''}${last ? 'This is the last turn for this request: finish with SAY.\n' : `Give work:
+  return `YOU LEAD. ${s.wave === 0 && s.round === 0 && news ? 'There is a new message from YOU, and only you were asked so far.' : s.wave && !s.round ? 'Here is the update on the work.' : s.about && !s.round ? '' : 'The discussion is over: weigh it and decide.'}
+${s.about ? `In message ${s.about.n}, ${s.about.who} asked ${s.about.to} for something. ${s.about.to} has not started: if it should be done, give it out as a TASK now.\n` : ''}${state.length ? `Tasks: ${state.join('; ')}\n` : ''}${left.length ? 'Tasks still to do go on by themselves; cancel one with DROP #id reason.\n' : ''}${last ? 'This is the last turn for this request: finish with SAY.\n' : `Give work:
   PLAN>all the decision, in one or two lines
   TASK>id #1 kind:code +edit review:id after:2 what to do, and how to tell that it is done
     kind: one of ${KINDS.filter((k) => k !== 'talk').join(', ')}
@@ -186,8 +191,9 @@ async function session(id, signal, ears) {
     return s;
   };
   const step = (name, more = {}) => {
-    diary(id, 'sabha', `step: ${name}`);
-    post(id, { who: 'sabha', verb: 'STEP', step: name, ...more });
+    const asked = name === 'plan' && fold(read(id)).asked;
+    diary(id, 'sabha', `step: ${name}${asked ? `, because ${asked.who} asked ${asked.to} for something` : ''}`);
+    post(id, { who: 'sabha', verb: 'STEP', step: name, ...(asked ? { asked } : {}), ...more });
   };
   const tell = (verb, text, more = {}) => post(id, { who: 'sabha', verb, text, ...more });
   const fit = () => [...members.values()].filter((m) => !out.has(m.id));
@@ -269,7 +275,8 @@ async function session(id, signal, ears) {
   }
 
   const answer = (member, message) => turn(member, `YOU spoke to you by name (message ${message.n}). Answer at once: ANS>you, short, with anything longer after a line with ---.
-If it changes your work or a colleague's, say to them what changes. Change no files in this turn.`, { fallback: 'ANS', about: message });
+If it changes a colleague's work, or a colleague should now do something, say it to them: ASK>id what. The lead then gives it out as a
+task at once. Change no files in this turn.`, { fallback: 'ANS', about: message });
 
   /** The person's words reach members at work at once: the one they name, or everybody. */
   ears.hear = (message) => {
@@ -404,7 +411,7 @@ If it changes your work or a colleague's, say to them what changes. Change no fi
         await answer(one, s.fresh.at(-1));
         if (!signal.aborted) post(id, { who: 'sabha', verb: 'HEARD', upto: last });
       } else if (s.step === 'wait') {
-        if (!s.fresh.length) return;
+        if (!s.fresh.length && !s.asked) return;
         step(s.opened ? 'plan' : 'open', { goal: true });
       } else if (s.step === 'open') {
         const vote = !members.has(s.lead) && members.size > 1;
@@ -416,10 +423,10 @@ If it changes your work or a colleague's, say to them what changes. Change no fi
         await everyone(s, CROSS);
         if (signal.aborted) return;
         const open = read(id).some((e) => e.n > s.stepAt && ['ASK', 'NO'].includes(e.verb));
-        step(open && s.round < Number(setting(s, 'rounds', cfg) ?? 2) ? 'cross' : 'plan', { round: s.round + 1 });
+        step(open && s.round < Number(setting(s, 'rounds', cfg) ?? 2) ? 'cross' : 'plan', { wave: s.wave, round: s.round + 1 });
       } else if (s.step === 'gate') {
         if (s.approved) step('work', { wave: s.wave });
-        else if (s.fresh.length) step('plan', { wave: s.wave, round: 1 });
+        else if (s.fresh.length || s.asked) step('plan', { wave: s.wave, round: 1 });
         else return;
       } else if (s.step === 'plan') {
         const chief = lead(s);
@@ -432,7 +439,8 @@ If it changes your work or a colleague's, say to them what changes. Change no fi
         const todo = [...after.tasks.values()].filter((t) => t.status === 'todo');
         const said = lines.some((l) => l.verb === 'SAY');
         if (todo.length) step(todo.some((t) => t.edit) && !after.approved && !yes(setting(after, 'auto', cfg)) ? 'gate' : 'work', { wave: s.wave });
-        else if (lines.some((l) => l.verb === 'TALK') && fit().length > 1) step('cross', { round: 1 });
+        // the wave goes up, so that a lead that keeps asking comes to an end
+        else if (!final && fit().length > 1 && lines.some((l) => l.verb === 'TALK' || (l.verb === 'ASK' && !said && l.to !== chief.id && members.has(l.to)))) step('cross', { wave: s.wave + 1, round: 1 });
         else if (after.lead !== s.lead && !said && s.wave < WAVES) step('plan', { wave: s.wave + 1 }); // the person chose another lead
         else step(said && members.size > 1 && setting(after, 'score', cfg) !== 'no' && (s.wave || s.round) ? 'score' : 'wait');
       } else if (s.step === 'work') {
