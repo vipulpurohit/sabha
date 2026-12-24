@@ -141,6 +141,30 @@ describe('sabha', { concurrency: 4 }, () => {
     await c.until(() => verbs(c.log(), 'SAY').length, 'the result');
   });
 
+  test('a stopped session can go on in another folder', async () => {
+    const c = computer(['claude', 'codex']);
+    const from = c.project;
+    const to = path.join(c.root, 'new home');
+    fs.mkdirSync(to);
+    const running = c.run('do the slow job', '--lead', 'codex', '--yes', '--rounds', '0');
+    await c.until(() => c.calls().some((x) => x.input.includes('YOUR TASK')), 'the slow task');
+    const [id] = c.ids();
+    assert.match((await c.run('move', id)).err, /already works in/);
+    c.project = to;
+    assert.match((await c.run('move', id)).err, /Stop it first/);
+    await c.run('stop', id);
+    await running;
+    await c.until(() => !fs.existsSync(path.join(c.root, 'home', 'sessions', id, 'lock')), 'the runner to end');
+    assert.match((await c.run('move', id)).out, /now works in .*new home/);
+    const before = c.calls().length;
+    await c.run('say', id, 'go on, use tabs');
+    await c.until(() => verbs(c.log(), 'SAY').length, 'the result');
+    assert.ok(fs.existsSync(path.join(to, 'out.txt')) && !fs.existsSync(path.join(from, 'out.txt')), 'the work is done in the new folder');
+    const [first] = c.calls().slice(before);
+    assert.ok(!first.args.some((a) => /resume/.test(a)) && first.input.includes(`Project folder: ${to}`) && first.input.includes('do the slow job'), 'it knows the folder and what was said');
+    assert.match((await c.run('status')).out, new RegExp(`Session ${id}`), 'the new folder finds its session');
+  });
+
   test('the person can change the lead in their own words', async () => {
     const c = computer(all);
     await c.run('do it: let gemini lead', '--lead', 'codex', '--rounds', '0', '--yes');

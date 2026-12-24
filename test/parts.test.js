@@ -4,6 +4,7 @@ import { parseMember, team } from '../src/agents.js';
 import { expand, take } from '../src/input.js';
 import { rows, score, table } from '../src/scores.js';
 import { parse, write } from '../src/sutra.js';
+import { font } from '../src/view.js';
 
 test('Sutra is read as models really write it', () => {
   const { lines, detail } = parse('Sure!\n```\n1. **ASK>codex** ^12 is it safe?\nTASK>claude #2 +edit kind:code review:codex after:1,#3 build it\n```\n---\nmore\n---\nand more');
@@ -44,4 +45,10 @@ test('a paste is one message, however it arrives', () => {
   assert.equal(take('\x1b[200~a word\x1b[201~'), 'a word', 'a short paste stays readable');
   assert.equal(take(`\x1b[200~${'x'.repeat(300)}\x1b[201~`), '[paste 2: 300 characters] ');
   assert.equal(expand('[paste 9: 2 lines]'), '[paste 9: 2 lines]', 'typed by hand it means nothing');
+});
+
+test('the text size is changed, or the person learns how', () => {
+  process.env.TERM_PROGRAM = 'another';
+  for (const change of ['+', '-', '18']) assert.throws(() => font(change), /Press (Cmd|Ctrl) and \+/);
+  for (const change of ['', 'big', '-5', '1 2']) assert.throws(() => font(change), /Say \/font \+/);
 });

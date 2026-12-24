@@ -23,6 +23,7 @@ export function fold(events) {
   const s = { step: 'wait', stepAt: 0, round: 0, wave: 0, set: {}, lead: null, tasks: new Map(), threads: {}, seen: {}, turns: {}, spoke: {}, out: {}, heard: 0, defs: {}, said: [] };
   for (const e of events) {
     if (e.verb === 'START') Object.assign(s, { cwd: e.cwd, root: e.root, at: e.at });
+    else if (e.verb === 'FOLDER') Object.assign(s, { cwd: e.cwd, root: e.root, threads: {} }); // some tools keep a conversation per folder, so all start anew from the log
     else if (e.verb === 'STEP') {
       Object.assign(s, { step: e.step, stepAt: e.n, round: e.round ?? 0, wave: e.wave ?? 0, heard: e.upto ?? s.heard });
       if (e.step === 'open') s.opened = true;

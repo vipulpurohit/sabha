@@ -10,7 +10,7 @@ import * as chart from '../src/chart.js';
 import { guest, serve } from '../src/mcp.js';
 import { close, expand, open } from '../src/input.js';
 import { exactNames, mine, record, shared, table } from '../src/scores.js';
-import { approve, here, list, rate, say, start, status, stop } from '../src/session.js';
+import { approve, here, list, move, rate, say, start, status, stop } from '../src/session.js';
 import { config, create, HOME, post, readDiary, readNote, saveConfig } from '../src/store.js';
 import { checkSetting, SETTINGS, understand, work } from '../src/team.js';
 import { attach, bold, dim, ink } from '../src/view.js';
@@ -28,6 +28,7 @@ Sessions (one piece of work = one session; any terminal or AI tool can join it b
   sabha say <id> "text"          say one thing; "@codex text" speaks to one member; "ok" approves a plan
   sabha show <id> <note>         the full text behind a line, such as claude-2
   sabha stop <id>                stop the work
+  sabha move <id>                let it go on in this folder instead; files made before stay where they are
   sabha log [id]                 who did what when, with every error
   sabha mcp                      serve the sessions to desktop apps that speak MCP
 
@@ -188,6 +189,7 @@ async function main() {
     case 'approve': return approve(need(rest[0], 'The session id'));
     case 'show': return say_(readNote(need(rest[0], 'The session id'), need(rest[1], 'The note name')));
     case 'stop': return say_(stop(need(rest[0], 'The session id')) ? `Stopping ${rest[0]}. Go on later: sabha join ${rest[0]}` : 'Nothing is running there.');
+    case 'move': move(need(rest[0], 'The session id'), process.cwd()); return say_(`${rest[0]} now works in ${process.cwd()}. Go on: sabha join ${rest[0]}`);
     case 'log': return say_(readDiary(rest[0] ?? need(here(process.cwd())[0]?.id, 'The session id')));
     case 'mcp': return serve(pkg.version);
     case 'team': return showTeam();

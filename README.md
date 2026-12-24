@@ -47,6 +47,7 @@ and also a sonnet, no gemini") or press Enter: everybody takes part and they vot
 | `/set lead=gemini` | also `team`, `rounds`, `talk`, `auto`, `score`, `wishes`; or just tell the team |
 | `/rate 4`, `/rate 2 #1` | your score for the result or for one task |
 | `/log` | who did what when, with every error; in full: `sabha log lotus-16` |
+| `/font +`, `/font -`, `/font 18` | bigger or smaller text, in the Mac's Terminal. Elsewhere use the keys of your terminal, usually Ctrl or Cmd with + and - |
 | `/stop`, `/quit` | stop the work (or just type `stop`); or leave and let it go on |
 
 Below the talk, every member has a line of its own: what it does right now and for how long, or what it waits for.
@@ -58,6 +59,9 @@ Below the talk, every member has a line of its own: what it does right now and f
 Every session has an id such as `lotus-16`, and lives on your computer instead of in a terminal. Any terminal and any AI tool
 can use it: `sabha status lotus-16`, `sabha join lotus-16`, `sabha say lotus-16 "..."`. Starting sabha in a project whose
 session is still open joins that session, so the same work is not done twice.
+
+A session goes on in the folder where it began, wherever you join it from. To take it to another folder, stop it, go there and
+run `sabha move lotus-16`. The talk, the plan and the notes come along; files made before stay where they are.
 
 Desktop apps that cannot run commands reach it through MCP. Then "what is happening in lotus-16?" works there too. Apps do not
 know your terminal's `PATH`, so give them the full paths and the `PATH`:

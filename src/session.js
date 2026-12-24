@@ -68,6 +68,14 @@ export function stop(id) {
   return true;
 }
 
+/** From now on the session works in another folder. What was said and noted stays with it; files stay where they are. */
+export function move(id, cwd) {
+  const from = stand(id).cwd;
+  if (from === cwd) throw new Error(`Session ${id} already works in ${cwd}. Go to the new folder first, then move it.`);
+  if (running(id)) throw new Error(`The team is at work in ${from}. Stop it first: sabha stop ${id}`);
+  post(id, { who: 'sabha', verb: 'FOLDER', cwd, root: projectRoot(cwd), text: `YOU moved this session to ${cwd}. Work there from now on. Files made before are still in ${from}.` });
+}
+
 export function rate(id, score, task) {
   if (!/^[1-5]$/.test(String(score))) throw new Error('A score is 1 to 5');
   if (task && !stand(id).tasks.has(task)) throw new Error(`Session ${id} has no task #${task}`);

@@ -1,4 +1,5 @@
 // What the person sees: one coloured line per thought, and at the bottom who is doing what right now. Detail stays in notes.
+import { execFileSync } from 'node:child_process';
 import readline from 'node:readline';
 import { close, expand, open } from './input.js';
 import { config, post, read, readDiary, readLive, readNote } from './store.js';
@@ -53,6 +54,7 @@ export function render(e, { id, members, events, defs }) {
   }
   if (e.verb === 'STEP') return e.step === 'wait' ? [] : e.step === 'gate' ? ['', bold('Approve this plan?') + ' Type ok to start, or say what should change.'] : ['', line(STEPS[e.step])];
   if (e.verb === 'APPROVE') return wrap('approved the plan', '', `${face('you', members)} `);
+  if (e.verb === 'FOLDER') return wrap(`moved this session to ${e.cwd}`, '    ', `${face('you', members)} `);
   if (e.verb === 'STOP') return wrap('stopped the work', '', `${face('you', members)} `);
   if (e.verb === 'REVIEW') return row(face(e.by, members), 'review', e.ok ? `✓ #${e.task} passed` : `✗ #${e.task} needs ${e.found === 1 ? 'a fix' : `${e.found} fixes`}`);
   if (e.verb === 'RATE') return e.person ? wrap(`rated ${e.task ? `#${e.task}` : 'the work'} ${e.score} of 5`, '', `${face('you', members)} `) : [];
@@ -84,12 +86,51 @@ export function header(s, members) {
     [...members.values()].map((m) => `${face(m.id, members)} ${dim([m.model ?? 'default model', m.level].filter(Boolean).join(' · '))}`).join('   ')];
 }
 
+// "+", "-" or a size, for the tab whose device is given. No variable may be called points: that is a word of Terminal's own
+const SET_FONT = `on run {device, change}
+  tell application "Terminal"
+    repeat with w in windows
+      repeat with t in tabs of w
+        if tty of t is device then
+          set newSize to font size of t
+          if change is "+" then
+            set newSize to newSize + 2
+          else if change is "-" then
+            set newSize to newSize - 2
+          else
+            set newSize to change as integer
+          end if
+          if newSize < 8 then set newSize to 8
+          if newSize > 72 then set newSize to 72
+          set font size of t to newSize
+          return newSize
+        end if
+      end repeat
+    end repeat
+  end tell
+end run`;
+
+/** The size of the text belongs to the terminal app. The Mac's Terminal lets a program change it; for others it names the keys. */
+export function font(change) {
+  if (!/^([+-]|\d{1,2})$/.test(change)) throw new Error('Say /font + for bigger, /font - for smaller, or a size such as /font 18');
+  const keys = process.platform === 'darwin' ? 'Cmd' : 'Ctrl';
+  try {
+    if (process.env.TERM_PROGRAM !== 'Apple_Terminal') throw new Error('not scriptable');
+    const device = execFileSync('tty', { stdio: ['inherit', 'pipe', 'ignore'], encoding: 'utf8' }).trim();
+    const size = execFileSync('osascript', ['-e', SET_FONT, device, change], { stdio: ['ignore', 'pipe', 'ignore'], encoding: 'utf8', timeout: 30_000 }).trim();
+    if (!size) throw new Error('tab not found');
+    return `Text size ${size}`;
+  } catch {
+    throw new Error(`This terminal does not let sabha change the text size. Press ${keys} and + for bigger, ${keys} and - for smaller.`);
+  }
+}
+
 const HELP = `  Write to the team at any time; it reaches members at work at once. @codex (Tab completes) speaks to one. "ok" approves a plan.
   /show claude-2      the full text behind a line     /status        where things stand
   /log                who did what when          /set lead=gemini
                       also settable: lead, team, rounds, talk, auto, score, wishes (or just say it to the team)
   /rate 4  /rate 2 #1  score the result or one task   /stop          stop the work
-  /quit or Ctrl-C     leave; the work goes on`;
+  /font +  /font -     bigger or smaller text         /quit, Ctrl-C  leave; the work goes on`;
 
 /** Shows a session and lets the person speak. Without a terminal it prints until the session needs somebody. */
 export async function attach(id) {
@@ -158,6 +199,7 @@ export async function attach(id) {
     if (name === 'log') return readDiary(id).split('\n').slice(-30).map((l) => `  ${l}`);
     if (name === 'status') return status(id).split('\n').map((l) => `  ${l}`);
     if (name === 'rate') return rate(id, rest[0], rest[1]?.replace('#', '')), [];
+    if (name === 'font') return [`  ${font(arg)}`];
     if (name === 'stop') return stop(id) ? [] : ['  Nothing is running.'];
     if (name === 'quit' || name === 'q') return left(), [];
     if (name === 'set') {
