@@ -1,0 +1,26 @@
+# A tag such as v0.1.0 builds one program for each system, runs the tests with that program, and puts it under Releases.
+name: release
+on:
+  push: { tags: ['v*'] }
+permissions: { contents: write }
+jobs:
+  build:
+    strategy:
+      matrix:
+        include:
+          - { os: ubuntu-latest, file: sabha-linux-x64 }
+          - { os: macos-latest, file: sabha-mac-arm64 }
+          - { os: windows-latest, file: sabha-windows-x64.exe }
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: { node-version: 22 }
+      - uses: oven-sh/setup-bun@v2
+      - run: bun build bin/sabha.js --compile --outfile dist/${{ matrix.file }}
+      - run: npm test
+        env: { SABHA_PROGRAM: "dist/${{ matrix.file }}" }
+      - shell: bash
+        run: gh release create "$GITHUB_REF_NAME" --generate-notes || true; gh release upload "$GITHUB_REF_NAME" "dist/${{ matrix.file }}" --clobber
+        env: { GH_TOKEN: "${{ github.token }}" }

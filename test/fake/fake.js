@@ -1,0 +1,59 @@
+// Stands in for a real AI CLI: speaks its output format, remembers its conversation, and answers by the step it is asked for.
+import fs from 'node:fs';
+import path from 'node:path';
+
+const [me, ...args] = process.argv.slice(2);
+const dir = process.env.FAKE_DIR;
+let input = fs.readFileSync(0, 'utf8');
+if (me === 'gemini') input = JSON.parse(input).message.content;
+const flag = (name) => (args.includes(name) ? args[args.indexOf(name) + 1] : undefined);
+const thread = me === 'claude' ? flag('--resume') : me === 'gemini' ? flag('--conversation') : args[1] === 'resume' ? args.at(-2) : undefined;
+const mayWrite = args.includes('auto') || args.includes('sandbox_mode=workspace-write');
+const own = thread ?? `${me}-${process.pid}`;
+fs.appendFileSync(path.join(dir, 'calls.jsonl'), JSON.stringify({ me, thread, own, mayWrite, args, input }) + '\n');
+
+const memory = fs.readFileSync(path.join(dir, 'calls.jsonl'), 'utf8').trim().split('\n').map((l) => JSON.parse(l)).filter((c) => c.own === own).map((c) => c.input).join('\n');
+
+const fails = process.env.FAKE_FAILS === me;
+const print = (o) => fs.writeSync(1, JSON.stringify(o) + '\n');
+if (me === 'claude') print({ type: 'system', subtype: 'init', session_id: own, model: 'claude-fake-1' });
+if (me === 'codex') print({ type: 'thread.started', thread_id: own });
+if (me === 'gemini') print({ event: 'init', conversation_id: own, init: {} });
+if (me === 'gemini' && !fails && !/was refused/.test(memory)) {                // its first turn reaches for a tool it may not use, as the real one does
+  print({ event: 'result', result: { status: 'SUCCESS', response: '', denied_actions: [{ action: 'command', display_name: 'Bash' }] } });
+  process.exit();
+}
+
+const steps = {
+  'FIRST THOUGHTS': () => `Some words before the lines.\n- **IDEA>all** ${me} would start small\nASK>codex why not $uq?\nDEF $uq = the upload queue\nCAN>all my part\nVOTE>${me === 'codex' ? 'claude' : 'codex'} fits best\n---\nLong detail of ${me}`,
+  'CROSS-QUESTIONS': () => 'OK>all ^4 agreed',
+  'YOU LEAD': () => {
+    if (/slow job/.test(memory) && !/Tasks:/.test(input)) return 'TASK>claude #1 kind:code +edit do the slow job';
+    if (/let gemini lead/.test(memory)) return 'SET lead=gemini';
+    if (!/Tasks:/.test(input)) return 'PLAN>all small first\nTASK>claude #7 kind:code +edit review:gemini write out.txt\nTASK>gemini #8 kind:research after:#7 read out.txt';
+    return 'SAY>you all is done\n---\nThe full answer';
+  },
+  'YOUR TASK': () => {
+    if (/slow job/.test(input) && !/use tabs/.test(memory)) {
+      Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 25_000);
+      return 'DONE>all #1 finished without hearing';
+    }
+    if (mayWrite) fs.writeFileSync('out.txt', 'made by a fake\n');
+    return `DONE>all #1 made it${/use tabs/.test(memory) ? ' with tabs' : ''}`;
+  },
+  'REVIEW task': () => {
+    const seen = path.join(dir, 'reviewed');
+    if (fs.existsSync(seen)) return 'OK>all #1 checked again';
+    fs.writeFileSync(seen, '');
+    return 'FIX>claude out.txt:1 no line for me';
+  },
+  'The review by': () => 'DONE>all fixed it',
+  'SCORES.': () => [...input.slice(input.lastIndexOf('SCORES.')).matchAll(/#(\d+) by (\w+)/g)].map(([, n, who]) => `RATE>${who} #${n} 4 good work`).join('\n') || 'RATE>codex 5 clear',
+  'YOU spoke to you by name': () => 'ANS>you because it is simple',
+};
+const at = Object.keys(steps).map((k) => [memory.lastIndexOf(k), k]).sort((a, b) => b[0] - a[0])[0][1];
+const text = fails ? '' : steps[at]();
+
+if (me === 'claude') print(fails ? { type: 'result', is_error: true, result: 'usage limit reached' } : { type: 'result', is_error: false, result: text });
+if (me === 'codex') print(fails ? { type: 'turn.failed', error: { message: 'usage limit reached' } } : { type: 'item.completed', item: { type: 'agent_message', text } });
+if (me === 'gemini') print({ event: 'result', result: fails ? { status: 'ERROR', error: 'usage limit reached' } : { status: 'SUCCESS', response: text } });

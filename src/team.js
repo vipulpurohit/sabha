@@ -1,0 +1,487 @@
+// The team at work on one session: first thoughts → cross-questions → the lead's plan → tasks with peer review → result → scores.
+// Everything is read back from the log, so a session that was stopped, or whose runner died, goes on where it was.
+import { available, run, team } from './agents.js';
+import { exactNames, KINDS, kindOf, mine, record, results, shared, table } from './scores.js';
+import { config, dir, HOME, lock, post, read, unlock, writeLive, writeNote } from './store.js';
+import { definition, GRAMMAR, parse, write } from './sutra.js';
+
+const WAVES = 6;                    // how often the lead may hand out more work for one request
+const REVIEWS = 3;                  // review, fix, review, fix, review; then the lead decides
+const TALK = ['IDEA', 'FACT', 'ASK', 'ANS', 'OK', 'NO', 'DEF'];
+export const SETTINGS = {
+  team: 'who takes part: a list of cli, cli/model or cli/model@level',
+  lead: 'a member\'s id, or "vote"',
+  rounds: 'at most this many rounds of cross-questions',
+  talk: 'yes = only discuss, change no files',
+  auto: 'yes = start work without asking you to approve the plan',
+  score: 'no = skip the scoring at the end',
+  wishes: 'how the team should work, in your own words',
+};
+
+/** Where a session stands, from its log. */
+export function fold(events) {
+  const s = { step: 'wait', stepAt: 0, round: 0, wave: 0, set: {}, lead: null, tasks: new Map(), threads: {}, seen: {}, turns: {}, heard: 0, defs: {}, said: [] };
+  for (const e of events) {
+    if (e.verb === 'START') Object.assign(s, { cwd: e.cwd, root: e.root, at: e.at });
+    else if (e.verb === 'STEP') {
+      Object.assign(s, { step: e.step, stepAt: e.n, round: e.round ?? 0, wave: e.wave ?? 0, heard: e.upto ?? s.heard });
+      if (e.step === 'open') s.opened = true;
+      if (e.step === 'wait') s.approved = false;
+    } else if (e.verb === 'TURN') {
+      s.threads[e.agent] = e.thread;
+      s.seen[e.agent] = e.seen;
+      s.turns[e.agent] = (s.turns[e.agent] ?? 0) + 1;
+      if (s.step === 'plan' && e.agent === s.lead) s.heard = Math.max(s.heard, e.seen); // the lead has read what the person said
+    } else if (e.verb === 'HEARD') s.heard = e.upto;
+    else if (e.verb === 'SET') {
+      s.set[e.key] = e.value;
+      if (e.key === 'lead') s.lead = e.value === 'vote' ? null : e.value;
+    } else if (e.verb === 'LEAD') s.lead = e.to;
+    else if (e.verb === 'APPROVE') s.approved = true;
+    else if (e.verb === 'MSG') s.said.push(e);
+    else if (e.verb === 'TASK') s.tasks.set(e.task, { ...e, id: e.task, after: e.after ?? [], status: 'todo' });
+    else if (s.tasks.has(e.task)) {
+      const t = s.tasks.get(e.task);
+      if (e.verb === 'DONE') Object.assign(t, { status: 'done', result: e.text });
+      if (e.verb === 'STUCK') Object.assign(t, { status: 'stuck', result: e.text });
+      if (e.verb === 'DROP') t.status = 'dropped';
+      if (e.verb === 'MOVE') t.to = e.to;
+      if (e.verb === 'REVIEW') t.passed = e.ok;
+    }
+    const def = definition(e);
+    if (def) s.defs[def[0]] = def[1];
+  }
+  s.fresh = s.said.filter((e) => e.n > s.heard && !(s.seen[e.to] >= e.n)); // a message to one member needs only that member
+  return s;
+}
+
+/** A setting: what was said in this session, else the usual choice from the config. */
+export const setting = (s, key, cfg = config()) => s.set[key] ?? cfg[key];
+const yes = (v) => /^(yes|true|on|1)$/i.test(String(v ?? ''));
+
+export function checkSetting(key, value, clis) {
+  if (!Object.hasOwn(SETTINGS, key)) throw new Error(`There is no setting "${key}". Settings: ${Object.keys(SETTINGS).join(', ')}`);
+  if (key === 'team') team(value, clis);
+  if (key === 'rounds' && !/^[0-9]$/.test(value)) throw new Error('rounds is a number from 0 to 9');
+  if (['talk', 'auto', 'score'].includes(key) && !/^(yes|no)$/.test(value)) throw new Error(`${key} is yes or no`);
+}
+
+const describe = (m, tab, names) => `- ${m.id}: ${m.name}, model ${m.model ?? 'its default'}, effort ${m.level ?? 'its default'}${m.edit ? '' : ', cannot change files'}. Measured so far: ${record(m, tab, names)}`;
+
+function intro(s, me, members, tab, names, notes) {
+  const wishes = setting(s, 'wishes');
+  return `You are ${me.id}, a member of sabha: a team of AI tools that works for one person (YOU in the log).
+You were brought together because each of you is strong where another is weak. Your worth here is what the others would miss, so
+be candid, and agree only when you mean it. No role is fixed: who does what is decided in this session, by fit and by results.
+
+TEAM
+${[...members.values()].map((m) => describe(m, tab, names)).join('\n')}
+(Scores are 1 to 5 with the number of tasks in brackets. Few tasks prove little.)
+${wishes ? `The person's wishes for how you work: ${wishes}\n` : ''}Project folder: ${s.cwd}
+Notes folder: ${notes} (see:name is the file name.md in it)
+
+${GRAMMAR}`;
+}
+
+const openStep = (vote) => `FIRST THOUGHTS on what YOU asked. The others answer at the same moment; you cannot see them yet, and that is on purpose.
+Look into the project folder if it matters. Change nothing. Write your best view: IDEA, FACT, and ASK to a colleague where you
+need one, then
+  CAN>all what you would do best in this job, and what somebody else should rather do${vote ? `
+  VOTE>id reason       the colleague who should lead this job; not yourself` : ''}`;
+
+const CROSS = `CROSS-QUESTIONS. Answer every ASK to you. Then look for what is wrong or missing in what the others said: NO with the reason and a
+better way, or ASK. Say OK for what you now support; change your mind where they convinced you. Check claims that matter instead
+of trusting them. Change nothing. If there is nothing to add, one OK line is enough.`;
+
+function planStep(s, members, { last, news, talk }) {
+  const left = [...s.tasks.values()].filter((t) => t.status === 'todo');
+  const state = [...s.tasks.values()].filter((t) => t.status !== 'dropped').map((t) => `#${t.id} ${t.to}: ${t.status}${t.passed === false ? ', review still wants a fix' : t.passed ? ', review passed' : ''}`);
+  return `YOU LEAD. ${s.wave === 0 && s.round === 0 && news ? 'There is a new message from YOU, and only you were asked so far.' : s.wave ? 'Here is the update on the work.' : 'The discussion is over: weigh it and decide.'}
+${state.length ? `Tasks: ${state.join('; ')}\n` : ''}${left.length ? 'Tasks still to do go on by themselves; cancel one with DROP #id reason.\n' : ''}${last ? 'This is the last turn for this request: finish with SAY.\n' : `Give work:
+  PLAN>all the decision, in one or two lines
+  TASK>id #1 kind:code +edit review:id after:2 what to do, and how to tell that it is done
+    kind: one of ${KINDS.filter((k) => k !== 'talk').join(', ')}
+    +edit only if files must be changed${talk ? ' (not possible now: the person wants talk only)' : ''}; review: who checks it, never the one who does it; after: the tasks it waits for.
+    A task with +edit is always reviewed by somebody else, so do not add a second task for that.
+    Tasks without after run at the same time, but edits go one by one. Few and whole tasks are best, and you may take some yourself.
+    Choose by what the members offered and by measured results, not by reputation.
+`}Or finish:
+  SAY>you the result in one or two lines, then a line with --- and the full answer: what was decided or done, where it is, what is
+  not checked, and where the team disagreed. Say it only when it is true: check the work first.
+Or, if you cannot go on without it: ASK>you a decision only the person can make.${last ? '' : '\nOr, if the others should be heard first: TALK>all the question.'}${news ? `
+If YOU asked to change how the team works, write it as SET lead=id, SET team=id,id/model@level or SET rounds=2. Never otherwise.
+Members now: ${[...members.values()].map((m) => `${m.cli}${m.model ? `/${m.model}` : ''}${m.level ? `@${m.level}` : ''}`).join(', ')}` : ''}`;
+}
+
+const taskStep = (t) => `YOUR TASK #${t.id}: ${t.text}
+${t.edit ? 'You may change files in the project folder. Change only what the task needs, and test it.' : 'Do not change files.'}
+When it is finished: DONE>all #${t.id} the result and how you checked it. If you cannot: STUCK>all #${t.id} why.
+Put what the others need in full (findings, sources, text) after a line with ---.`;
+
+const reviewStep = (t, author) => `REVIEW task #${t.id}, done by ${author}: ${t.text}
+Look at the real files or the note, not at the description. Try to break it. You cannot write files; if a check needs that, say so.
+OK>all #${t.id} what you checked, if it is right. Otherwise one line for each real defect: FIX>${author} #${t.id} path:line what is wrong
+and when it goes wrong. No matters of taste.`;
+
+const fixStep = (t, judge) => `The review by ${judge} wants fixes on your task #${t.id}. Fix what is right and test it. Where the review is wrong, say NO>${judge} with the
+proof. Then DONE>all #${t.id} what changed.`;
+
+const rateStep = (tasks, members, me) => `SCORES. They decide who gets which work next time, so be exact and fair; the names do not matter.
+${tasks.length ? `Rate each task below that is not yours: RATE>id #task score reason\n${tasks.map((t) => `  #${t.id} by ${t.to}: ${t.text}`).join('\n')}`
+    : `Rate what each colleague added to the discussion: RATE>id score reason\n  ${[...members.keys()].filter((id) => id !== me).join(', ')}`}
+Score: 1 wrong or useless, 2 weak, 3 does the job, 4 good, 5 could hardly be better. Reason in at most 10 words.`;
+
+/** Runs a session until it needs the person. Only one process does this at a time. */
+export async function work(id) {
+  if (!lock(id)) return;
+  const abort = new AbortController();
+  const ears = {};                                                          // where the running session takes the person's messages
+  let known = read(id).length;
+  const watch = setInterval(() => {
+    const events = read(id);
+    for (const e of events.slice(known)) {
+      if (e.verb === 'STOP') abort.abort();
+      if (e.verb === 'MSG') ears.hear?.(e);
+    }
+    known = events.length;
+  }, 400);
+  try {
+    do {
+      try {
+        await session(id, abort.signal, ears);
+      } catch (e) {
+        post(id, { who: 'sabha', verb: 'ERROR', text: `Something went wrong inside sabha: ${e.message}` });
+        throw e;
+      } finally {
+        writeLive(id, {});
+        unlock(id);
+      }
+      // whoever posts a message starts a runner unless one is alive, so look once more after letting go
+    } while (!abort.signal.aborted && fold(read(id)).fresh.length && lock(id));
+  } finally {
+    clearInterval(watch);
+  }
+}
+
+async function session(id, signal, ears) {
+  const cfg = config();
+  const clis = available(cfg);
+  const tab = table([...mine(), ...shared()]);
+  const names = exactNames();
+  const out = new Set();                                                    // members that failed in this run
+  const queues = new Map();
+  const live = {};
+  const turns = new Map();                                                  // member → what its running turn has heard, and how to interrupt it
+  const asides = new Set();
+  let members, editing = Promise.resolve();
+
+  const state = () => {
+    const s = fold(read(id));
+    members = team(setting(s, 'team', cfg), clis);
+    return s;
+  };
+  const step = (name, more = {}) => post(id, { who: 'sabha', verb: 'STEP', step: name, ...more });
+  const tell = (verb, text, more = {}) => post(id, { who: 'sabha', verb, text, ...more });
+  const fit = () => [...members.values()].filter((m) => !out.has(m.id));
+  const mean = (m) => results(m, tab, names)?.mean ?? 0;
+  const best = (list) => list.map((m) => [mean(m) + Math.random() / 1000, m]).sort((a, b) => b[0] - a[0])[0]?.[1]; // no results: by lot
+
+  function lead(s) {
+    const now = members.get(s.lead);
+    if (now && !out.has(now.id)) return now;
+    const next = best(fit());
+    if (next) tell('LEAD', `${next.name} leads${now ? ` while ${now.name} is out` : ''}`, { to: next.id });
+    return next;
+  }
+
+  /** One member, one turn at a time: its CLI conversation cannot be continued twice at once. */
+  function turn(member, stepText, options = {}) {
+    const next = (queues.get(member.id) ?? Promise.resolve()).then(() => speak(member, stepText, options));
+    queues.set(member.id, next.catch(() => {}));
+    return next;
+  }
+
+  /** The lines it said, or null when it could not answer. */
+  async function speak(member, stepText, { edit = false, allowed = TALK, fallback = 'IDEA', shape = (l) => l, about }) {
+    let carry;                                                              // set while a turn is taken up again
+    for (;;) {
+      if (signal.aborted || out.has(member.id)) return null;
+      const events = read(id);
+      const s = fold(events);
+      if (about && s.seen[member.id] >= about.n) return null;               // another turn of this member has answered it
+      const thread = carry ? carry.thread : s.threads[member.id];
+      const seen = thread ? carry?.seen ?? s.seen[member.id] : 0;
+      const news = events.filter((e) => e.n > seen && !['RATE', 'ERROR', 'STEP'].includes(e.verb) && e.text && !(thread && e.who === member.id)).map(write);
+      const prompt = [thread ? '' : intro(s, member, members, tab, names, dir(id, 'notes')), news.length ? `NEW MESSAGES\n${news.join('\n')}` : '',
+        carry?.seen ? 'YOU spoke while you were working, so your turn was interrupted. Take the message above into account, check the state of your last\nstep, and go on with your turn:' : '', stepText].filter(Boolean).join('\n\n');
+      const since = Date.now();
+      const own = new AbortController();
+      turns.set(member.id, { upto: events.at(-1).n, interrupt: () => own.abort() });
+      live[member.id] = { since, doing: carry?.seen ? 'reads your message' : 'thinks' };
+      writeLive(id, live);
+      try {
+        const got = await run(member, prompt, { thread, edit, cwd: s.cwd, notes: dir(id, 'notes'), session: id, signal: AbortSignal.any([signal, own.signal]),
+          onDoing: (doing) => { live[member.id] = { since, doing }; writeLive(id, live); } });
+        const reply = parse(got.text, allowed, fallback);
+        const lines = shape(reply.lines);
+        post(id, { who: 'sabha', verb: 'TURN', agent: member.id, thread: got.thread, seen: events.at(-1).n, cli: member.cli, asked: member.model, model: got.model, level: member.level, ...(about ? { aside: true } : {}) });
+        if (reply.detail && lines.length) {
+          const see = `${member.id}-${(s.turns[member.id] ?? 0) + 1}`;
+          writeNote(id, see, reply.detail);
+          (lines.find((l) => ['DONE', 'SAY'].includes(l.verb)) ?? lines.at(-1)).see = see;
+        }
+        for (const l of lines) post(id, { who: member.id, ...l });
+        return lines;
+      } catch (e) {
+        if (signal.aborted) return null;
+        if (own.signal.aborted) {
+          carry = { thread: e.thread, seen: e.thread ? events.at(-1).n : 0 };
+          continue;
+        }
+        if (thread && !(carry && !carry.thread) && Date.now() - since < 30_000) {
+          carry = {};                                                       // its old conversation may be gone: start a new one
+          continue;
+        }
+        out.add(member.id);
+        tell('OUT', `${member.name} is out for now: ${e.message}`);
+        return null;
+      } finally {
+        turns.delete(member.id);
+        delete live[member.id];
+        writeLive(id, live);
+      }
+    }
+  }
+
+  const answer = (member, message) => turn(member, `YOU spoke to you by name (message ${message.n}). Answer at once: ANS>you, short, with anything longer after a line with ---.
+If it changes your work or a colleague's, say to them what changes. Change no files in this turn.`, { fallback: 'ANS', about: message });
+
+  /** The person's words reach members at work at once: the one they name, or everybody. */
+  ears.hear = (message) => {
+    const to = members?.get(message.to);
+    for (const [who, t] of turns) if (t.upto < message.n && (!to || to.id === who)) t.interrupt();
+    if (!to || turns.has(to.id) || ['wait', 'gate'].includes(fold(read(id)).step)) return;
+    const aside = answer(to, message).finally(() => asides.delete(aside));
+    asides.add(aside);
+  };
+
+  /** Everybody at the same time; after a restart only those who have not spoken in this step. */
+  function everyone(s, stepText, options) {
+    const spoke = new Set(read(id).filter((e) => e.n > s.stepAt && e.verb === 'TURN' && !e.aside).map((e) => e.agent));
+    return Promise.all(fit().filter((m) => !spoke.has(m.id)).map((m) => turn(m, typeof stepText === 'function' ? stepText(m) : stepText, options)));
+  }
+
+  function elect(s) {
+    const votes = new Map();
+    for (const e of read(id)) {
+      if (e.n > s.stepAt && e.verb === 'VOTE' && members.has(e.to) && e.to !== e.who && !out.has(e.to)) votes.set(e.to, (votes.get(e.to) ?? 0) + 1);
+    }
+    const most = Math.max(0, ...votes.values());
+    const first = best(fit().filter((m) => (votes.get(m.id) ?? 0) === most));
+    if (!first) return;
+    const tie = [...votes.values()].filter((v) => v === most).length > 1;
+    tell('LEAD', members.size === 1 ? `${first.name} works alone` : `${first.name} leads: ${most} of ${members.size} votes${tie ? (mean(first) ? ', the tie went to the better record' : ', the tie was drawn by lot') : ''}`, { to: first.id });
+  }
+
+  /** The lead's tasks get numbers of their own, so that a second plan cannot reuse #1. */
+  const number = (s, talk) => (lines) => {
+    let last = Math.max(0, ...[...s.tasks.keys()].map(Number).filter(Number.isFinite));
+    const names = new Map();
+    for (const l of lines) if (l.verb === 'TASK') names.set(l.task ?? Symbol('none'), String(++last));
+    const given = [...names.values()];
+    return lines.filter((l) => l.verb !== 'SET' || /^(lead|team|rounds)\s*=/.test(l.text)).map((l) => {
+      if (l.verb === 'SET') {
+        const [key, value] = l.text.split(/\s*=\s*/);
+        try {
+          checkSetting(key, value, clis);
+        } catch (e) {
+          return { verb: 'FACT', to: 'you', text: `I could not change ${key}: ${e.message}` };
+        }
+        return { ...l, key, value };
+      }
+      if (l.verb !== 'TASK') return l.verb === 'SAY' ? { ...l, to: 'you' } : l;
+      const to = members.has(l.to) ? l.to : lead(s).id;
+      return { ...l, to, task: given.shift(), kind: kindOf(l.kind), edit: !!l.edit && !talk, after: (l.after ?? []).map((a) => names.get(a) ?? a) };
+    });
+  };
+
+  async function doTask(t) {
+    let release = () => {};
+    if (t.edit) {                                                           // one writer at a time, until its review is over
+      const before = editing;
+      editing = new Promise((r) => { release = r; });
+      await before;
+    }
+    try {
+      let lines = null, who;
+      while (!lines && !signal.aborted) {
+        who = members.get(t.to);
+        if (!who || out.has(who.id) || (t.edit && !who.edit)) {
+          const next = best(fit().filter((m) => m.edit || !t.edit));
+          if (!next) return tell('STUCK', `Nobody is left who can do #${t.id}`, { task: t.id });
+          tell('MOVE', `${next.name} takes over #${t.id}`, { task: t.id, to: next.id });
+          t = { ...t, to: next.id };
+          who = next;
+        }
+        lines = await turn(who, taskStep(t), { edit: t.edit, allowed: ['DONE', 'STUCK', 'FACT', 'ASK', 'DEF'], fallback: 'DONE', shape: report(t) });
+      }
+      if (!lines || lines.some((l) => l.verb === 'STUCK') || !(t.edit || t.review)) return;
+      for (let round = 1; round <= REVIEWS; round++) {
+        const others = fit().filter((m) => m.id !== who.id);
+        const judge = others.find((m) => m.id === t.review) ?? best(others);
+        const verdict = judge && await turn(judge, reviewStep(t, who.id), { allowed: ['OK', 'FIX', 'FACT', 'DEF'], fallback: 'FACT',
+          shape: (ls) => ls.map((l) => (['OK', 'FIX'].includes(l.verb) ? { ...l, task: t.id } : l)) });
+        const found = verdict?.filter((l) => l.verb === 'FIX').length;
+        if (!verdict || (!found && !verdict.some((l) => l.verb === 'OK'))) return;
+        post(id, { who: 'sabha', verb: 'REVIEW', task: t.id, by: judge.id, ok: !found, found });
+        if (!found || round === REVIEWS) return;
+        if (!await turn(who, fixStep(t, judge.id), { edit: t.edit, allowed: ['DONE', 'STUCK', 'NO', 'FACT', 'DEF'], fallback: 'DONE', shape: report(t) })) return;
+      }
+    } finally {
+      release();
+    }
+  }
+
+  const report = (t) => (lines) => {
+    const end = lines.find((l) => l.verb === 'DONE' || l.verb === 'STUCK');
+    if (end) end.task = t.id;
+    return end ? lines.filter((l) => l === end || !['DONE', 'STUCK'].includes(l.verb)) : [...lines, { verb: 'DONE', to: 'all', task: t.id, text: 'finished; see the lines above' }];
+  };
+
+  async function doTasks() {
+    const going = new Map();
+    let failure;
+    for (;;) {
+      const s = state();
+      if (!s.fresh.length && !signal.aborted && !failure) {                 // when the person speaks, the lead hears it before more work starts
+        for (const t of s.tasks.values()) {
+          if (t.status !== 'todo' || going.has(t.id) || !t.after.every((a) => !s.tasks.has(a) || (s.tasks.get(a).status === 'done' && !going.has(a)))) continue;
+          going.set(t.id, doTask(t).catch((e) => { failure = e; }).finally(() => going.delete(t.id)));
+        }
+      }
+      if (!going.size) break;
+      await Promise.race(going.values());
+    }
+    if (failure) throw failure;
+    const s = state();
+    if (!s.fresh.length && !signal.aborted) {
+      for (const t of s.tasks.values()) if (t.status === 'todo') tell('DROP', `#${t.id} is cancelled: it waited for a task that got stuck`, { task: t.id });
+    }
+  }
+
+  try {
+    await steps();
+  } finally {
+    await Promise.allSettled(asides);
+  }
+
+  async function steps() {
+    while (!signal.aborted) {
+      const s = state();
+      const last = read(id).at(-1).n;
+      const talk = yes(setting(s, 'talk', cfg));
+      if (!fit().length) {
+        tell('ERROR', members.size ? 'Nobody in the team can work right now. The reasons are above.' : 'No AI tool was found on this computer. See: sabha team');
+        return step('wait', { upto: last });
+      }
+      const one = ['wait', 'gate'].includes(s.step) && s.opened && s.fresh.length && members.get(s.fresh.at(-1).to);
+      if (one) {
+        await answer(one, s.fresh.at(-1));
+        if (!signal.aborted) post(id, { who: 'sabha', verb: 'HEARD', upto: last });
+      } else if (s.step === 'wait') {
+        if (!s.fresh.length) return;
+        step(s.opened ? 'plan' : 'open', { goal: true });
+      } else if (s.step === 'open') {
+        const vote = !members.has(s.lead) && members.size > 1;
+        await everyone(s, openStep(vote), { allowed: [...TALK, 'CAN', 'VOTE'] });
+        if (signal.aborted) return;
+        if (!members.has(s.lead)) elect(s);
+        step(fit().length > 1 && Number(setting(s, 'rounds', cfg) ?? 2) > 0 ? 'cross' : 'plan', { round: 1 });
+      } else if (s.step === 'cross') {
+        await everyone(s, CROSS);
+        if (signal.aborted) return;
+        const open = read(id).some((e) => e.n > s.stepAt && ['ASK', 'NO'].includes(e.verb));
+        step(open && s.round < Number(setting(s, 'rounds', cfg) ?? 2) ? 'cross' : 'plan', { round: s.round + 1 });
+      } else if (s.step === 'gate') {
+        if (s.approved) step('work', { wave: s.wave });
+        else if (s.fresh.length) step('plan', { wave: s.wave, round: 1 });
+        else return;
+      } else if (s.step === 'plan') {
+        const chief = lead(s);
+        const final = s.wave >= WAVES;
+        const lines = await turn(chief, planStep(s, members, { last: final, news: s.fresh.length, talk }), { fallback: 'SAY', shape: number(s, talk),
+          allowed: final ? ['SAY', 'ASK', 'FACT'] : ['PLAN', 'TASK', 'DROP', 'TALK', 'SAY', 'ASK', 'ANS', 'DEF', 'FACT', ...(s.fresh.length ? ['SET'] : [])] });
+        if (signal.aborted) return;
+        if (!lines) continue;                                                 // the lead is out: the loop picks another
+        const after = state();
+        const todo = [...after.tasks.values()].filter((t) => t.status === 'todo');
+        const said = lines.some((l) => l.verb === 'SAY');
+        if (todo.length) step(todo.some((t) => t.edit) && !after.approved && !yes(setting(after, 'auto', cfg)) ? 'gate' : 'work', { wave: s.wave });
+        else if (lines.some((l) => l.verb === 'TALK') && fit().length > 1) step('cross', { round: 1 });
+        else if (after.lead !== s.lead && !said && s.wave < WAVES) step('plan', { wave: s.wave + 1 }); // the person chose another lead
+        else step(said && members.size > 1 && setting(after, 'score', cfg) !== 'no' && (s.wave || s.round) ? 'score' : 'wait');
+      } else if (s.step === 'work') {
+        await doTasks();
+        if (!signal.aborted) step('plan', { wave: s.wave + 1 });
+      } else if (s.step === 'score') {
+        const from = read(id).findLast((e) => e.verb === 'STEP' && e.goal)?.n ?? 0;
+        const done = [...s.tasks.values()].filter((t) => t.n > from && ['done', 'stuck'].includes(t.status));
+        const fair = (me) => (lines) => lines.flatMap((l) => {
+          const score = Number(/^[1-5]\b/.exec(l.text)?.[0]);
+          const right = done.length ? done.find((t) => t.id === l.task && t.to !== me) : members.has(l.to) && l.to !== me;
+          return l.verb === 'RATE' && score && right ? [{ ...l, to: done.length ? right.to : l.to, score, text: l.text.slice(1).trim() }] : [];
+        });
+        await Promise.all(fit().filter((m) => !done.length || done.some((t) => t.to !== m.id))
+          .map((m) => turn(m, rateStep(done.filter((t) => t.to !== m.id), members, m.id), { allowed: ['RATE'], fallback: 'IDEA', shape: fair(m.id) })));
+        if (signal.aborted) return;
+        const given = read(id).filter((e) => e.n > s.stepAt && e.verb === 'RATE' && !e.person);
+        const mark = (list) => (list.reduce((a, e) => a + e.score, 0) / list.length).toFixed(1);
+        const groups = Map.groupBy(given, (e) => `${e.task ? `#${e.task} ` : ''}${members.get(e.to)?.name}`);
+        if (groups.size) tell('SCORES', [...groups].map(([name, list]) => `${name} ${mark(list)}`).join(' · '));
+        step('wait');
+      }
+    }
+  }
+}
+
+/** Turns "codex leads, claude opus on high, no gemini" into settings. Any member can do it, so one is drawn by lot. */
+export async function understand(text, clis, cfg, before = {}) {
+  const lists = await Promise.all(Object.values(clis).map(async (c) => {
+    const own = c.defaults?.() ?? {};
+    const models = await c.models(c.bin).catch(() => []);
+    return `- ${c.cli} (${c.name}): models ${models.join(', ') || 'unknown'}; its own setting is ${own.model ?? 'not known'}${own.level ? ` at ${own.level}` : ''}`;
+  }));
+  const prompt = `A person starts a team of AI tools and says in their own words who takes part and how the team works. Turn that into settings.
+AI tools here:
+${lists.join('\n')}
+Levels of effort: low, medium, high, xhigh, max.
+Now: ${JSON.stringify({ team: Object.keys(clis).join(','), lead: 'vote', ...cfg, agents: undefined, ...before })}
+The person said: ${JSON.stringify(text)}
+
+Reply with only the lines below that the person's words call for. Do not use any tools. Do not add wishes of your own.
+SET team=claude/opus@high,codex,gemini     everyone who takes part, as tool, tool/model or tool/model@level. The same tool may be there twice.
+SET lead=codex     a tool's name (the second of the same tool is claude-2), or vote if they should choose the lead themselves
+SET rounds=2       rounds of cross-questions, 0 to 9
+SET talk=yes       only if they want discussion without any change to files
+SET auto=yes       only if they clearly say to work without asking for approval
+SET score=no       only if they do not want the members scored
+SET wishes=...     anything else about how the team should work, such as who should do what kind of work
+UNCLEAR question   if you cannot tell what they mean`;
+  let problem;
+  for (const c of Object.values(clis).sort(() => Math.random() - 0.5)) {
+    try {
+      const got = await run({ ...c, id: c.cli, model: undefined, level: 'low' }, prompt, { cwd: process.cwd(), notes: HOME, limit: 90_000 });
+      const set = {};
+      for (const [, key, value] of got.text.matchAll(/^[\s`*-]*SET\s+(\w+)\s*=\s*(.+?)[\s`*]*$/gm)) {
+        checkSetting(key, value, clis);
+        set[key] = value;
+      }
+      const lead = set.lead ?? before.lead;
+      if (lead && lead !== 'vote' && !team(set.team ?? before.team ?? cfg.team, clis).has(lead)) throw new Error(`${lead} should lead but is not in the team`);
+      return { set, unclear: /^[\s`*-]*UNCLEAR:?\s+(.+)$/m.exec(got.text)?.[1] };
+    } catch (e) {
+      problem = e;
+    }
+  }
+  throw problem;
+}

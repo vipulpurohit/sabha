@@ -1,0 +1,172 @@
+// The whole program as a person uses it, with fake AI CLIs on the PATH.
+import assert from 'node:assert/strict';
+import { execFile, spawn } from 'node:child_process';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { after, describe, test } from 'node:test';
+import { fileURLToPath } from 'node:url';
+
+const HERE = path.dirname(fileURLToPath(import.meta.url));
+// SABHA_PROGRAM tests a single-file build instead of the source
+const PROGRAM = process.env.SABHA_PROGRAM && path.resolve(process.env.SABHA_PROGRAM);
+const [NODE, SCRIPT] = PROGRAM ? [PROGRAM, []] : [process.execPath, [path.join(HERE, '..', 'bin', 'sabha.js')]];
+const made = [];
+after(() => made.forEach((d) => fs.rmSync(d, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 })));
+
+/** A computer of its own: a home for sabha, a project folder with a space in its name, and the named CLIs. */
+function computer(clis, env = {}) {
+  const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'sabha-')));
+  made.push(root);
+  for (const d of ['bin', 'home', 'my project', 'fake']) fs.mkdirSync(path.join(root, d));
+  for (const cli of clis) {
+    const command = { gemini: 'agy' }[cli] ?? cli;
+    const fake = path.join(HERE, 'fake', 'fake.js');
+    fs.writeFileSync(path.join(root, 'bin', command), `#!/bin/sh\nexec "${process.execPath}" "${fake}" ${cli} "$@"\n`, { mode: 0o755 });
+    fs.writeFileSync(path.join(root, 'bin', `${command}.cmd`), `@"${process.execPath}" "${fake}" ${cli} %*\r\n`);
+  }
+  const system = process.platform === 'win32' ? [path.join(process.env.SystemRoot, 'System32')] : ['/bin', '/usr/bin'];
+  const box = {
+    root, project: path.join(root, 'my project'),
+    env: { ...process.env, SABHA_HOME: path.join(root, 'home'), FAKE_DIR: path.join(root, 'fake'), CODEX_HOME: root, PATH: [path.join(root, 'bin'), ...system].join(path.delimiter), Path: undefined, ...env },
+    run: (...args) => new Promise((resolve) => execFile(NODE, [...SCRIPT, ...args], { cwd: box.project, env: box.env, timeout: 50_000 }, (e, out, err) => resolve({ code: e?.code ?? 0, out, err }))),
+    ids: () => (fs.existsSync(path.join(root, 'home', 'sessions')) ? fs.readdirSync(path.join(root, 'home', 'sessions')) : []),
+    log: (id = box.ids()[0]) => fs.readFileSync(path.join(root, 'home', 'sessions', id, 'log.jsonl'), 'utf8').trim().split('\n').map((l) => JSON.parse(l)),
+    calls: () => fs.readFileSync(path.join(root, 'fake', 'calls.jsonl'), 'utf8').trim().split('\n').map((l) => JSON.parse(l)),
+    async until(check, what) {
+      for (let i = 0; i < 200; i++) {
+        try {
+          if (check()) return;
+        } catch { /* not there yet */ }
+        await new Promise((r) => setTimeout(r, 100));
+      }
+      assert.fail(`waited too long: ${what}\n${JSON.stringify(box.log(), null, 1).slice(-3000)}`);
+    },
+  };
+  return box;
+}
+const all = ['claude', 'codex', 'gemini'];
+const verbs = (log, verb) => log.filter((e) => e.verb === verb);
+
+describe('sabha', { concurrency: 4 }, () => {
+  test('a team discusses, votes, waits for approval, works, reviews and scores', async () => {
+    const c = computer(all);
+    const first = await c.run('build me something');
+    assert.equal(first.code, 0, first.err);
+    const [id] = c.ids();
+    assert.match(first.out, /Codex leads: 2 of 3 votes/);
+    assert.match(first.out, /Approve this plan\?/);
+    assert.doesNotMatch(first.out, /\$uq/, 'the person reads the meaning, not the shorthand');
+    assert.equal(fs.existsSync(path.join(c.project, 'out.txt')), false, 'nothing is written before the approval');
+    assert.ok(c.calls().every((x) => !x.mayWrite));
+
+    await c.run('say', id, 'ok');
+    await c.until(() => c.log().at(-1).step === 'wait', 'the end');
+    const log = c.log();
+    assert.ok(fs.existsSync(path.join(c.project, 'out.txt')));
+    assert.deepEqual(verbs(log, 'TASK').map((t) => [t.task, t.to, t.after]), [['1', 'claude', undefined], ['2', 'gemini', ['1']]].map(([a, b, d]) => [a, b, d ?? []]));
+    assert.deepEqual(verbs(log, 'REVIEW').map((r) => [r.by, r.ok]), [['gemini', false], ['gemini', true]]);
+    assert.ok(log.findIndex((e) => e.verb === 'DONE' && e.who === 'gemini') > log.findLastIndex((e) => e.verb === 'REVIEW'), '#2 waits for the review of #1');
+    assert.ok(verbs(log, 'RATE').every((r) => r.who !== r.to));
+    const claude = c.calls().filter((x) => x.me === 'claude');
+    assert.equal(new Set(claude.map((x) => x.own)).size, 1, 'a member keeps one conversation');
+    assert.equal(claude.filter((x) => x.input.includes('LANGUAGE (Sutra)')).length, 1, 'and is told the rules once');
+
+    const status = await c.run('status', id);
+    assert.match(status.out, /#1 claude \[done, review passed\]/);
+    assert.match((await c.run('show', id, verbs(log, 'SAY')[0].see)).out, /The full answer/);
+    await c.run('rate', id, '2', '#1');
+    const chart = await c.run('chart');
+    assert.match(chart.out, /claude-fake-1 · default\s+2\.0\?/, 'the rating of the person wins');
+    assert.match((await c.run('team')).out, /code 2\.0 \(1\); 0 of 1 changes passed/, 'the next team knows the result');
+    const file = path.join(c.root, 'mine.jsonl');
+    await c.run('share', file);
+    assert.doesNotMatch(fs.readFileSync(file, 'utf8'), /build me|my project|good work/);
+  });
+
+  test('the same work has one session: a second start joins it', async () => {
+    const c = computer(all);
+    await c.run('build me something');
+    const again = await c.run('and make it blue');
+    assert.match(again.out, /already open in this project/);
+    assert.equal(c.ids().length, 1);
+    assert.equal(verbs(c.log(), 'MSG').length, 2);
+    await c.run('new', 'something else');
+    assert.equal(c.ids().length, 2);
+  });
+
+  test('a message reaches a member at work at once', async () => {
+    const d = computer(all);
+    const running = d.run('do the slow job', '--lead', 'codex', '--yes', '--rounds', '0');
+    await d.until(() => d.calls().some((x) => x.input.includes('YOUR TASK')), 'the slow task');
+    const [id] = d.ids();
+    const since = Date.now();
+    await d.run('say', id, '@codex why?');
+    await d.until(() => verbs(d.log(), 'ANS').some((e) => e.who === 'codex'), 'the answer of an idle member');
+    assert.equal(verbs(d.log(), 'DONE').length, 0, 'the other member was not disturbed');
+    await d.run('say', id, '@claude use tabs');
+    await d.until(() => verbs(d.log(), 'DONE').some((e) => /with tabs/.test(e.text)), 'the changed work');
+    assert.ok(Date.now() - since < 15_000, 'without waiting for the slow turn to end');
+    assert.ok(d.calls().some((x) => x.thread && x.input.includes('your turn was interrupted')), 'in the same conversation');
+    await running;
+  });
+
+  test('a member that fails is replaced and the work goes on', async () => {
+    const c = computer(all, { FAKE_FAILS: 'claude' });
+    const r = await c.run('build me something', '--lead', 'claude', '--yes');
+    assert.match(r.out, /Claude is out for now: usage limit reached/);
+    assert.match(r.out, /takes over #1/);
+    assert.match(r.out, /all is done/);
+  });
+
+  test('stop ends the work, and a word takes it up again', async () => {
+    const c = computer(['claude', 'codex']);
+    const running = c.run('do the slow job', '--lead', 'codex', '--yes', '--rounds', '0');
+    await c.until(() => c.calls().some((x) => x.input.includes('YOUR TASK')), 'the slow task');
+    const [id] = c.ids();
+    await c.run('stop', id);
+    await running;
+    await c.until(() => !fs.existsSync(path.join(c.root, 'home', 'sessions', id, 'lock')), 'the runner to end');
+    assert.match((await c.run('status', id)).out, /stopped at: Work/);
+    await c.run('say', id, 'go on, use tabs');
+    await c.until(() => verbs(c.log(), 'SAY').length, 'the result');
+  });
+
+  test('the person can change the lead in their own words', async () => {
+    const c = computer(all);
+    await c.run('do it: let gemini lead', '--lead', 'codex', '--rounds', '0', '--yes');
+    const log = c.log();
+    assert.equal(verbs(log, 'SET').findLast((e) => e.key === 'lead').value, 'gemini');
+  });
+
+  test('a desktop app can ask, speak as a guest, and never pass for the person', async () => {
+    const c = computer(['claude']);
+    await c.run('build me something');
+    const [id] = c.ids();
+    const child = spawn(NODE, [...SCRIPT, 'mcp'], { cwd: c.root, env: c.env });
+    let out = '';
+    child.stdout.on('data', (d) => { out += d; });
+    const send = (o) => child.stdin.write(JSON.stringify({ jsonrpc: '2.0', ...o }) + '\n');
+    const call = (n, name, args) => send({ id: n, method: 'tools/call', params: { name, arguments: args } });
+    send({ id: 1, method: 'initialize', params: { protocolVersion: '2025-06-18' } });
+    send({ method: 'notifications/initialized' });
+    send({ id: 2, method: 'tools/list' });
+    call(3, 'session_status', { session: id });
+    call(4, 'session_status', { session: '../../etc' });
+    call(5, 'session_say', { session: id, text: 'ok', as: 'you' });
+    await c.until(() => out.trim().split('\n').length === 5, 'five answers');
+    child.stdin.end();
+    const got = Object.fromEntries(out.trim().split('\n').map((l) => JSON.parse(l)).map((m) => [m.id, m.result]));
+    assert.equal(got[1].serverInfo.name, 'sabha');
+    assert.equal(got[2].tools.length, 5);
+    assert.match(got[3].content[0].text, /waiting for your approval/);
+    assert.equal(got[4].isError, true);
+    assert.equal(verbs(c.log(), 'APPROVE').length, 0);
+    assert.equal(verbs(c.log(), 'MSG').at(-1).who, 'guest');
+  });
+
+  test('a member cannot approve its own plan', async () => {
+    const c = computer(['claude'], { SABHA_MEMBER: 'claude' });
+    assert.match((await c.run('say', 'lotus-42', 'ok')).err, /only the person/);
+  });
+});
