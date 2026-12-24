@@ -233,6 +233,7 @@ describe('sabha', { concurrency: 4 }, () => {
     const c = computer(all);
     await c.run('build me something', '--yes', '--lead', 'claude');
     const [id] = c.ids();
+    await c.until(() => c.log().at(-1).step === 'wait', 'the last scores');
     const { out } = await c.run('insights', id);
     assert.match(out, /Tokens: gemini reached \d times? for a tool it may not use/);
     assert.match(out, /What the members say[^]*codex: the file list was missing/);
