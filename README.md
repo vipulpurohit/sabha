@@ -53,13 +53,9 @@ sabha "a one-page website for my tea stall"
 
 <div align="center">
 
-<br>
+<p><img src="docs/images/result.png" width="820" alt="After the approval: Claude writes the page, Codex finds two points to fix, Claude fixes them, Codex approves, and the result is reported."></p>
 
-<img src="docs/images/result.png" width="820" alt="After the approval: Claude writes the page, Codex finds two points to fix, Claude fixes them, Codex approves, and the result is reported.">
-
-<br>
-
-<img src="docs/images/page.png" width="260" alt="The page they built, on a phone: a glass of tea, the opening hours, a menu with three prices and a green button to order on WhatsApp.">
+<p><img src="docs/images/page.png" width="260" alt="The page they built, on a phone: a glass of tea, the opening hours, a menu with three prices and a green button to order on WhatsApp."></p>
 
 <sub>What they built, in two minutes at low effort. Codex found two mistakes in Claude's work, and Claude fixed them.</sub>
 

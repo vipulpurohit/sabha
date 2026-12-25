@@ -108,7 +108,11 @@ agy mcp add -e PATH="$PATH" sabha "$(command -v node)" "$(command -v sabha)" mcp
 Other apps take the same in their MCP settings. They do not know your terminal's `PATH`, so they need it and the full paths:
 
 ```json
-{ "mcpServers": { "sabha": { "command": "/path/to/node", "args": ["/path/to/sabha", "mcp"], "env": { "PATH": "..." } } } }
+{
+  "mcpServers": {
+    "sabha": { "command": "/path/to/node", "args": ["/path/to/sabha", "mcp"], "env": { "PATH": "..." } }
+  }
+}
 ```
 
 An app speaks as a guest under its own name. Approving a plan is a separate step that it may take only when you said so.
