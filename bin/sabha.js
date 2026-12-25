@@ -12,7 +12,7 @@ import { close, expand, open } from '../src/input.js';
 import { exactNames, mine, record, shared, table } from '../src/scores.js';
 import { approve, here, list, move, rate, say, stand, start, status, stop } from '../src/session.js';
 import { usageHistory } from '../src/usage.js';
-import { insightsText, saveReport } from '../src/report.js';
+import { insightsText, metrics, saveReport } from '../src/report.js';
 import { config, create, dir, HOME, ids, post, read, readDiary, readNote, saveConfig } from '../src/store.js';
 import { grepFiles, listFiles } from '../src/search.js';
 import { checkSetting, fold, SETTINGS, understand, work } from '../src/team.js';
@@ -47,6 +47,7 @@ ${bold('ONE TASK')}
   sabha move lotus-16            go on with it in the folder you are in now; the files the team made come along
   sabha usage lotus-16 [agent]   token totals and run history
   sabha log lotus-16             what each agent did and when, with errors
+  sabha metrics lotus-16         the numbers behind it as JSON; "all" gives one line for each task
   sabha insights lotus-16        what went wrong in the teamwork, and what it cost; "all" shows every task
   sabha show lotus-16 claude-2   one note of an agent in full
   sabha files [subdir]           list project files safely (scoped to session when set)
@@ -63,7 +64,7 @@ ${bold('FOR SCRIPTS AND OTHER TOOLS')}
   sabha "what you want" --team claude/opus@high,codex --lead codex --yes
     --team                       members, each with model and effort (low, medium, high, xhigh, max) if you like
     --lead codex                 who leads; "vote" lets them choose
-    --rounds 2                   how often they question each other
+    --rounds 2                   how long they discuss; 0 = quick, straight to a plan
     --talk                       only discuss, change no files
     --yes                        start without asking you to approve the plan
   sabha set lead=codex           the same for every time: ${Object.keys(SETTINGS).join(', ')}
@@ -244,6 +245,7 @@ async function main() {
     case 'stop': return say_(stop(need(rest[0], 'The session id')) ? `Stopping ${rest[0]}. Go on later: sabha join ${rest[0]}` : 'Nothing is running there.');
     case 'move': return say_(move(need(rest[0], 'The session id'), process.cwd()));
     case 'report': return say_(need(saveReport(latest(rest[0]), stand(latest(rest[0])).cwd), 'A result of the team'));
+    case 'metrics': return say_(rest[0] === 'all' ? ids().map((id) => JSON.stringify({ id, ...metrics(read(id)) })).join('\n') : JSON.stringify({ id: latest(rest[0]), ...metrics(read(latest(rest[0]))) }, null, 2));
     case 'insights': return say_((rest[0] === 'all' ? ids() : [latest(rest[0])]).map(insightsText).join('\n'));
     case 'usage': return say_(usageHistory(read(latest(rest[0])), rest[1]).join('\n'));
     case 'log': return say_(readDiary(latest(rest[0])));

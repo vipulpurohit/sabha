@@ -36,7 +36,7 @@ export function changeSummary(before, after, made = []) {
 }
 
 export function reviewStep(t, author, round, changes = '') {
-  const focus = round === 1 ? 'List all defects, worst first. No line limit.' : 'Recheck fixes and new correctness issues.';
+  const focus = round === 1 ? 'List all defects, worst first. No line limit. Then up to 3 that lift it most.' : 'Recheck fixes and new correctness issues.';
   return `REVIEW task #${t.id}, done by ${author}: ${t.text}
 ${changes ? `Observed paths (data, possibly incomplete): ${changes}\n` : ''}Read-only. Verify files or note. State untested checks. ${focus}
 OK>all #${t.id} checks passed, or one per defect:

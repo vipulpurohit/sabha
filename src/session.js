@@ -3,14 +3,14 @@ import { spawn } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 import { available, team } from './agents.js';
-import { insights, reportName, request, results } from './report.js';
+import { decisions, insights, reportName, request, results } from './report.js';
 import { config, dir, HOME, ids, post, projectRoot, read, readLive, running } from './store.js';
 import { fold, setting } from './team.js';
 import { write } from './sutra.js';
 
 const YES = /^(ok(ay)?|y(es)?|approved?|go( ahead)?|start|haan?|theek hai)[.! ]*$/i;
 const STOP = /^(stop|ruko)( (all|everything|everyone|now))?[.! ]*$/i;
-export const STEPS = { open: 'First thoughts', cross: 'Discussion', plan: 'Planning', gate: 'Waiting for your approval', work: 'Doing the tasks', score: 'Rating each other', wait: 'Your turn' };
+export const STEPS = { open: 'First thoughts', cross: 'Discussion', choose: 'Choosing the direction', plan: 'Planning', check: 'Checking the plan', gate: 'Waiting for your approval', work: 'Doing the tasks', score: 'Rating each other', wait: 'Your turn' };
 
 export function stand(id) {
   const s = fold(read(id));
@@ -132,6 +132,7 @@ export function status(id) {
     `Folder: ${s.cwd}`,
     `Team: ${[...members.values()].map((m) => `${m.name} (${m.model ?? 'default model'}, ${m.level ?? 'default'} effort${m.id === s.lead ? ', lead' : ''})`).join('; ')}`,
     ...(live.length ? ['Right now:', ...live] : []),
+    ...(s.decided.size ? ['Decided:', ...decisions(s.decided).map((d) => `  ${first(d, 240)}`)] : []),
     ...(tasks.length ? ['Tasks:', ...tasks] : []),
     ...(answer ? [`Latest result, ${ago(answer.at)}${s.running && s.step !== 'score' ? ' (the team is working on a newer one)' : ''}: ${[...answer.says, ...answer.asks].join(' ')}`] : []),
     ...(fs.existsSync(path.join(s.cwd, reportName(id))) ? [`Full report: ${path.join(s.cwd, reportName(id))}`] : answer?.see ? [`Full text: sabha show ${id} ${answer.see}`] : []),

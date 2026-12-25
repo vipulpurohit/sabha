@@ -5,7 +5,7 @@ import path from 'node:path';
 import readline from 'node:readline';
 import { close, expand, open } from './input.js';
 import { formatReset, parseLimitError, sessionUsage, usageHistory } from './usage.js';
-import { insightsText, reportName, results, saveReport } from './report.js';
+import { decisions, insightsText, reportName, results, saveReport } from './report.js';
 import { config, post, read, readDiary, readLive, readNote } from './store.js';
 import { clock, faces, phase, rate, say, stand, start, status, STEPS, stop } from './session.js';
 import { definition, VERBS } from './sutra.js';
@@ -95,7 +95,7 @@ export function brief(events, ctx) {
   const lines = [];
   for (let i = 0; i < events.length; i++) {
     const e = events[i];
-    const title = e.verb === 'STEP' && { open: 'First thoughts', cross: e.round > 1 ? '' : 'Discussion', work: 'Work' }[e.step];
+    const title = e.verb === 'STEP' && { open: 'First thoughts', cross: e.round > 1 ? '' : 'Discussion', choose: 'Choosing the direction', check: 'Checking the plan', work: 'Work' }[e.step];
     if (title) lines.push('', bold(title));
     if (['STEP', 'REVIEW', 'SCORES'].includes(e.verb)) continue;
     if (e.verb !== 'TURN') {
@@ -157,14 +157,14 @@ export function reviewHint(actor, job, tasks, members) {
   return ' · review requested from ' + (members.get(reviewer)?.name ?? reviewer);
 }
 
-const MAIN = ['STUCK', 'DONE', 'NO', 'IDEA', 'ASK', 'FACT', 'OK'];
+const MAIN = ['STUCK', 'DONE', 'PROP', 'SMALL', 'PICK', 'NO', 'WEIGH', 'IDEA', 'ASK', 'FACT', 'OK'];
 function turn(who, said, ctx) {
   const { id, members } = ctx;
   const room = Math.min(process.stdout.columns || 100, 120) - 1;
   const words = (l) => inWords(l.text, ctx);
   const only = (...verbs) => said.filter((l) => verbs.includes(l.verb));
   const says = only('SAY');
-  const plan = only('PLAN', 'TASK');
+  const plan = only('PLAN', 'TASK', 'DEC').some((l) => l.verb !== 'DEC') ? only('PLAN', 'TASK', 'DEC') : [];
   const toYou = only('ASK', 'ANS').filter((l) => l.to === 'you');
   const rest = said.filter((l) => MAIN.concat('FIX', 'ANS', 'TALK').concat(plan.length ? [] : 'DROP').includes(l.verb) && !toYou.includes(l));
   const name = (m) => pad(face(m, members), column(members));
@@ -182,11 +182,13 @@ function turn(who, said, ctx) {
   }
   if (plan.length) {
     lines.push('', `${bold('Plan')} ${dim('by')} ${face(who, members)}`, ...only('PLAN').flatMap((l) => wrap(words(l), '  ')));
+    if (only('DEC').length) lines.push(...only('DEC').flatMap((l) => wrap(words(l), '    ', '  • ')));
     // a changed plan is shown whole, as the person approves all of it and not only what is new
     for (const t of fold(ctx.events.slice(0, said.at(-1).n)).tasks.values()) {
       if (t.status === 'todo') lines.push(fit(`  ${pad(bold(`#${t.id}`), 4)}${name(t.to)}${t.edit ? dim('changes files: ') : ''}${words(t)}`, room));
     }
   }
+  if (!plan.length && !says.length) for (const l of only('DEC')) lines.push(...wrap(words(l), '    ', `  ${name(who)}${bold('changed: ')}`));
   const answers = toYou.filter((l) => l.verb === 'ANS');
   if (answers.length) lines.push('', ...answers.flatMap((l, k) => wrap(words(l), '  ', k ? '  ' : `${face(who, members)}: `)));
   if (says.length) {
@@ -196,6 +198,8 @@ function turn(who, said, ctx) {
       detail = see ? inWords(readNote(id, see), ctx).trimEnd().split('\n') : [];
     } catch { /* the note was deleted; the lines above it still stand */ }
     lines.push('', bold(ink(GOOD)(`━━ Result ${'━'.repeat(Math.max(0, room - 10))}`)), ...says.flatMap((l) => wrap(words(l), '')).map(bold));
+    const { decided } = fold(ctx.events.slice(0, said.at(-1).n));
+    if (decided.size) lines.push('', bold('Decided'), ...decisions(decided).flatMap((d) => wrap(inWords(d, ctx), '    ', '  • ')));
     if (detail.length > 15) lines.push('', ...wrap(`The full report has ${detail.length} lines. Read it here with ${bold('/report')}${fs.existsSync(path.join(ctx.cwd, reportName(id))) ? `, or open ${bold(reportName(id))}` : ''}`, ''));
     else if (detail.length) lines.push('', ...detail.flatMap((l) => wrap(l.trimStart(), /^\s*/.exec(l)[0])));
   }
@@ -231,7 +235,7 @@ export function render(e, ctx) {
     const who = /^(.*?) is out for now/.exec(e.text)?.[1];
     return wrap(`${shortOut(e.text, who)}  ${recovery(e)}`, '  ', ink(179)('! '));
   }
-  if (e.who === 'sabha') return e.text ? wrap(e.text, '  ', e.verb === 'LEAD' ? bold('★ ') : e.verb === 'SCORES' ? dim('scores  ') : ink(179)('! ')) : [];
+  if (e.who === 'sabha') return e.text ? wrap(e.text, '  ', ['LEAD', 'CHOSEN'].includes(e.verb) ? bold('★ ') : e.verb === 'SCORES' ? dim('scores  ') : ink(179)('! ')) : [];
   const who = face(e.who, members);
   const note = e.see ? dim(` [${e.see}]`) : '';
   if (e.verb === 'SAY') {

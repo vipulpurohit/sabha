@@ -118,6 +118,29 @@ describe('sabha', { concurrency: 4 }, () => {
     assert.doesNotMatch(fs.readFileSync(file, 'utf8'), /build me|my project|good work/);
   });
 
+  test('the direction is voted, the others check the plan, and a decision can change', async () => {
+    const c = computer(all);
+    const { out } = await c.run('build me something', '--yes');
+    const log = c.log();
+    const [id] = c.ids();
+    assert.deepEqual(verbs(log, 'STEP').map((e) => e.step).slice(0, 8), ['open', 'cross', 'choose', 'plan', 'check', 'plan', 'work', 'plan']);
+    assert.match(out, /Codex's proposal is the base: 2 of 3 votes/);
+    assert.ok(!c.calls().some((x) => x.me === 'codex' && x.input.includes('CHECK THE PLAN')), 'the lead does not check its own plan');
+    assert.match(fs.readFileSync(path.join(c.project, `report-${id}.md`), 'utf8'), /### What was decided\n\n- Photos: real ones, because gemini is right \(changed; before: none, because we have none\)\n/);
+    assert.match((await c.run('status', id)).out, /Decided:\n {2}Photos: real ones/);
+    const m = JSON.parse((await c.run('metrics', id)).out);
+    assert.deepEqual([m.proposals, m.weighed, m.decisions, m.changed, m.makers], [3, 3, 2, 1, 1]);
+    assert.ok(m.phases.thinking.total > 0 && m.phases.making.total > 0 && m.phases.rework.total > 0);
+  });
+
+  test('a small job and a team of two take the shorter way', async () => {
+    const [small, two] = [computer(all), computer(['claude', 'codex'])];
+    await Promise.all([small.run('a tiny job', '--yes'), two.run('build me something', '--yes')]);
+    const steps = (c) => verbs(c.log(), 'STEP').map((e) => e.step);
+    assert.deepEqual(steps(small).slice(0, 3), ['open', 'plan', 'work']);
+    assert.deepEqual(steps(two).slice(0, 5), ['open', 'cross', 'plan', 'check', 'work'], 'two cannot vote: the lead decides after for and against');
+  });
+
   test('the same work has one session: a second start joins it', async () => {
     const c = computer(all);
     await c.run('build me something');

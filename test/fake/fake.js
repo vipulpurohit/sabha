@@ -27,14 +27,17 @@ if (me === 'gemini' && !fails && !/was refused/.test(memory)) {                /
 }
 
 const steps = {
-  'FIRST THOUGHTS': () => `Some words before the lines.\n- **IDEA>all** ${me} would start small\nASK>codex why not $uq?\nDEF $uq = the upload queue\nCAN>all my part\nVOTE>${me === 'codex' ? 'claude' : 'codex'} fits best\n---\nLong detail of ${me}`,
-  'CROSS-QUESTIONS': () => 'OK>all ^4 agreed',
+  'FIRST THOUGHTS': () => `Some words before the lines.\n- **IDEA>all** ${me} would start small\nASK>codex why not $uq?\nDEF $uq = the upload queue\n${/tiny job/.test(input) ? 'SMALL>all just do it' : `PROP>all the ${me} way`}\nCAN>all my part\nVOTE>${me === 'codex' ? 'claude' : 'codex'} fits best\n---\nLong detail of ${me}`,
+  'CROSS-QUESTIONS': () => 'OK>all ^4 agreed\nWEIGH>codex for: quick; against: plain; better if: bold',
+  'CHOOSE THE DIRECTION': () => `PICK>${me === 'codex' ? 'gemini' : 'codex'} it is best`,
+  'CHECK THE PLAN': () => (me === 'gemini' ? 'NO>all the photos are missing' : 'OK>all it stands'),
   'YOU LEAD': () => {
     if (/has not started/.test(input)) return 'TASK>codex #1 kind:research redo the costs';
     if (/question for codex/.test(memory) && !/CROSS-QUESTIONS/.test(memory)) return 'ASK>codex is it safe?';
     if (/slow job/.test(memory) && !/Tasks:/.test(input)) return `TASK>${/slow job for gemini/.test(memory) ? 'gemini' : 'claude'} #1 kind:code +edit do the slow job`;
     if (/let gemini lead/.test(memory)) return 'SET lead=gemini';
-    if (!/Tasks:/.test(input)) return 'PLAN>all small first\nTASK>claude #7 kind:code +edit review:gemini write out.txt\nTASK>gemini #8 kind:research after:#7 read out.txt';
+    if (/The team checked your plan/.test(input)) return 'DEC>all Photos: real ones, because gemini is right';
+    if (!/Tasks:/.test(input)) return 'PLAN>all small first\nDEC>all photos: none, because we have none\nTASK>claude #7 kind:code +edit review:gemini write out.txt\nTASK>gemini #8 kind:research after:#7 read out.txt';
     return 'SAY>you all is done\n---\nThe full answer';
   },
   'YOUR TASK': () => {
