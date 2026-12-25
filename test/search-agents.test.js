@@ -9,7 +9,8 @@ import { antigravityRules, available, CLIS, customAgent, inspectAgents, run } fr
 import { fileSummary, grepFiles, listFiles, parseSearchRequests, resolveScope } from '../src/search.js';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
-const BIN = path.join(HERE, '..', 'bin', 'sabha.js');
+const PROGRAM = process.env.SABHA_PROGRAM && path.resolve(process.env.SABHA_PROGRAM); // the release tests a single-file build
+const [NODE, SCRIPT] = PROGRAM ? [PROGRAM, []] : [process.execPath, [path.join(HERE, '..', 'bin', 'sabha.js')]];
 const temps = [];
 after(() => Promise.all(temps.map((d) => fs.promises.rm(d, { recursive: true, force: true }))));
 
@@ -21,7 +22,7 @@ function makeTemp(prefix = 'sabha-search-') {
 
 function runCli(args, { cwd, env = {} }) {
   return new Promise((resolve) => {
-    execFile(process.execPath, [BIN, ...args], {
+    execFile(NODE, [...SCRIPT, ...args], {
       cwd,
       env: { ...process.env, SABHA_MEMBER: '', SABHA_IN: '', SABHA_RUNNER: '', ...env },
       timeout: 15_000,
