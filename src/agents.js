@@ -50,7 +50,7 @@ const codex = {
   name: 'Codex', mark: '●', color: 71, edit: true, running: true, install: 'npm install -g @openai/codex',
   bins: ['codex', '/Applications/ChatGPT.app/Contents/Resources/codex-cli/CodexCLI.app/Contents/MacOS/codex'],
   // The user's config file is left out because its MCP servers would run outside the sandbox; its model and effort are passed on.
-  // shortcut: a custom model_provider in that file is left out too; add it as a member of your own (see README) if you use one
+  // shortcut: a custom model_provider in that file is left out too; add it as a member of your own (see docs/guide.md) if you use one
   args: ({ thread, edit, level, model }) => ['exec', ...(thread ? ['resume'] : []), '--json', '--skip-git-repo-check', '--ignore-user-config',
     '--web-search', edit ? 'cached' : 'live', '-c', `sandbox_mode=${edit ? 'workspace-write' : 'read-only'}`, '-c', 'approval_policy=never',
     ...(level ? ['--effort', level] : []), ...(model ? ['--model', model] : []), ...(thread ? [thread] : []), '-'],

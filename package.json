@@ -1,6 +1,6 @@
 {
   "name": "sabha",
-  "version": "0.2.3",
+  "version": "0.2.4",
   "description": "One prompt, a whole team: Claude, Codex, Gemini and other AI CLIs discuss, divide the work, build it and review each other.",
   "type": "module",
   "bin": {

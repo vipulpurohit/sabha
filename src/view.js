@@ -46,8 +46,8 @@ const face = (id, members) => {
 };
 const line = (title) => dim(`── ${title} ${'─'.repeat(Math.max(0, Math.min(process.stdout.columns || 100, 120) - title.length - 5))}`);
 
-/** Without the team's shorthand: terms in full, and names instead of message numbers. */
-const inWords = (t, { members, events, defs }) => t.replace(/\$[\w-]+/g, (w) => defs[w] ?? w).replace(/\^(\d+)/g, (_, n) => ((o) => (o ? `(${members.get(o.who)?.name ?? o.who})` : ''))(events[n - 1]));
+/** Without the team's shorthand: terms in full, names instead of message numbers, and no brackets that hold only such numbers. */
+const inWords = (t, { members, events, defs }) => t.replace(/ ?\((?:\^\d+(?:, | and )?)+\)/g, '').replace(/\$[\w-]+/g, (w) => defs[w] ?? w).replace(/\^(\d+)/g, (_, n) => ((o) => (o ? `(${members.get(o.who)?.name ?? o.who})` : ''))(events[n - 1]));
 
 /** A message as it was typed; of a long one only the start. */
 function message(text, indent, first) {

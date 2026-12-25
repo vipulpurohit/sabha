@@ -73,7 +73,7 @@ test('insights are measured, and only where something went wrong', () => {
 
 test('the person sees one line for each turn, and the whole of a changed plan', () => {
   const log = [
-    { who: 'sabha', verb: 'TURN', agent: 'a' }, { who: 'a', verb: 'FACT', to: 'all', text: 'less important' }, { who: 'a', verb: 'IDEA', to: 'all', text: 'the main thing' },
+    { who: 'sabha', verb: 'TURN', agent: 'a' }, { who: 'a', verb: 'FACT', to: 'all', text: 'less important' }, { who: 'a', verb: 'IDEA', to: 'all', text: 'the main (^1, ^2) thing' },
     { who: 'sabha', verb: 'TURN', agent: 'a' }, { who: 'a', verb: 'TASK', to: 'b', task: '1', text: 'the old one' }, { who: 'a', verb: 'TASK', to: 'b', task: '2', text: 'not wanted' },
     { who: 'sabha', verb: 'TURN', agent: 'a' }, { who: 'a', verb: 'DROP', to: 'all', task: '2', text: 'no' }, { who: 'a', verb: 'TASK', to: 'a', task: '3', edit: true, text: 'the new one' },
     { who: 'sabha', verb: 'TURN', agent: 'b' }, { who: 'b', verb: 'FIX', to: 'a', task: '1', text: 'x' }, { who: 'b', verb: 'FIX', to: 'a', task: '1', text: 'y' },

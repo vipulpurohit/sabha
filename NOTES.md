@@ -19,6 +19,7 @@ Not tested yet: pasting in a real Windows or Linux terminal, and the MCP connect
 
 | Version | Problem |
 |---|---|
+| 0.2.4 | Message numbers in brackets came out as `((Codex), (Codex))` on the screen. Brackets that hold only numbers are left out now |
 | 0.2.3 | Time in which the computer slept counted against the 30 minutes of a turn. One night with the lid closed threw out all three members one after the other and cancelled the whole plan |
 | 0.2.3 | A session in which nobody could go on said "✓ Finished" |
 | 0.2.3 | Nothing marked where the person's words ended and the team's began, and there was a wide gap after "You". Now a blue band over the whole width, the text right beside the name |
