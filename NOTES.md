@@ -12,10 +12,8 @@ Problems found while using sabha for real work, most important first. `sabha ins
 | 4 | **The files under Releases are still 0.1.1.** | Publish a new release after the next round of fixes. |
 | 5 | **Files made by a shell command are not known as the team's,** so `sabha move` leaves them behind. Only files made with the tools' own editing are recorded. | Compare the folder before and after a turn, if this happens in real use. |
 | 6 | **A member does not know the numbers of its own messages,** so it cannot tell what a colleague means by `^13` when 13 is its own. Found by a tip in `sabha insights`. | Tell it the numbers of its lines in its next turn. |
-| 7 | **Nobody looks at the finished work.** Chrome crashes in the sandbox of Codex and Gemini, so they judged a page by its code. | Find out before the work who can see the result, and let that member check it. |
-| 8 | **One page still got two makers,** although the lead is told to give one piece to one member. | Collecting the material belongs to the task of the maker. |
-| 9 | **Every idea goes in.** The page of the second benchmark was crowded. | Let the plan check also ask what to leave out. |
-| 10 | **A team costs about nine times the tokens of Claude alone,** without a better result (benchmark, 25 December 2026). | Fix 7 to 9, then measure again. |
+| 7 | **The last fixes are not checked by anybody.** That is on purpose: one check, one fix. | Only change it if real work shows that the fixes break things. |
+| 8 | **Pictures are taken only of a plain HTML page,** not of a project that needs a server first. | Start the server of the project, if this is needed. |
 
 Not tested yet: pasting in a real Windows or Linux terminal, and the MCP connection inside the reopened desktop apps.
 
@@ -23,6 +21,10 @@ Not tested yet: pasting in a real Windows or Linux terminal, and the MCP connect
 
 | Version | Problem |
 |---|---|
+| 0.4.0 | A team took 32 minutes and nine times the tokens of Claude alone, without a better page. Research, proposals, votes, plan checks, repeated reviews and a round of scores are gone. Now one drafts, one improves, one corrects and builds, all check once, the first fixes and reports |
+| 0.4.0 | One member fetched pictures for 17 minutes while the others waited for its material, and the person saw only that it worked. One member makes everything, a command ends after 3 minutes at most (Claude), and a long step shows its own time |
+| 0.4.0 | Nobody saw the finished page, as browsers crash in the sandboxes. sabha takes the pictures and measures what is broken |
+| 0.4.0 | Every idea went in, so the page was crowded. The spec is at most 600 words, the second cuts it, and a check brings at most 3 points |
 | 0.3.0 | The team divided the work after 75 seconds of talk and then hardly spoke. Nobody looked anything up, only the lead decided, and one page had three makers. Now they research and propose, weigh, vote, and check the plan before work; one piece has one maker |
 | 0.3.0 | Good ideas were only ever removed, because sabha asked for faults. A member that objects now looks for a way to make it work first |
 | 0.3.0 | A page was finished with `[Dealer name]` on it. What the person left open gets a believable sample, and the result says so |

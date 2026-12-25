@@ -10,7 +10,8 @@ import { write } from './sutra.js';
 
 const YES = /^(ok(ay)?|y(es)?|approved?|go( ahead)?|start|haan?|theek hai)[.! ]*$/i;
 const STOP = /^(stop|ruko)( (all|everything|everyone|now))?[.! ]*$/i;
-export const STEPS = { open: 'First thoughts', cross: 'Discussion', choose: 'Choosing the direction', plan: 'Planning', check: 'Checking the plan', gate: 'Waiting for your approval', work: 'Doing the tasks', score: 'Rating each other', wait: 'Your turn' };
+export const STEPS = { draft: 'Writing the spec', improve: 'Improving the spec', gate: 'Waiting for your approval', work: 'Doing the tasks', look: 'Checking the result', finish: 'Fixing and reporting', plan: 'Planning', wait: 'Your turn',
+  open: 'First thoughts', cross: 'Discussion', score: 'Rating each other' };  // the last three: sessions from before 0.4.0
 
 export function stand(id) {
   const s = fold(read(id));
@@ -103,6 +104,8 @@ export function rate(id, score, task) {
 
 const ago = (at) => ((m) => (m < 1 ? 'just now' : m < 60 ? `${m} min ago` : m < 2880 ? `${Math.round(m / 60)} h ago` : `${Math.round(m / 1440)} days ago`))(Math.round((Date.now() - at) / 60_000));
 export const clock = (since) => ((t) => `${Math.floor(t / 60)}:${String(t % 60).padStart(2, '0')}`)(Math.max(0, Math.round((Date.now() - since) / 1000)));
+/** What a member does, and for how long if one single thing takes long: then the person sees what everybody waits for. */
+export const doingNow = (l) => `${l.doing}${Date.now() - l.at > 60_000 ? `, ${clock(l.at)} for this step` : ''}`;
 const first = (text, n = 90) => ((t) => (t.length > n ? t.slice(0, n - 1) + '…' : t))(text.replace(/\s+/g, ' '));
 export const phase = (s) => (s.stopped ? `stopped at: ${STEPS[s.step]}` : s.running ? `working: ${STEPS[s.step]}` : s.step === 'gate' ? 'waiting for your approval' : 'finished, waiting for you');
 
@@ -122,8 +125,8 @@ export function status(id) {
   const events = read(id);
   const s = stand(id);
   const members = faces(s);
-  const live = Object.entries(readLive(id)).map(([m, l]) => `  ${m}: ${l.doing} (${clock(l.since)})`);
-  const tasks = [...s.tasks.values()].map((t) => `  #${t.id} ${t.to} [${t.status}${t.passed ? ', review passed' : t.passed === false ? (t.closed ? ', closed by the lead with review points open' : ', review wants a fix') : ''}] ${first(t.result ?? t.text, 160)}`);
+  const live = Object.entries(readLive(id)).map(([m, l]) => `  ${m}: ${doingNow(l)} (${clock(l.since)})`);
+  const tasks = [...s.tasks.values()].map((t) => `  #${t.id} ${t.to} [${t.status}${t.passed ? ', check passed' : t.passed === false ? (t.closed ? ', fixed after the check' : ', the check found something to fix') : ''}] ${first(t.result ?? t.text, 160)}`);
   const answer = results(events).at(-1);
   const { problems } = insights(request(events));
   return [
@@ -134,7 +137,7 @@ export function status(id) {
     ...(live.length ? ['Right now:', ...live] : []),
     ...(s.decided.size ? ['Decided:', ...decisions(s.decided).map((d) => `  ${first(d, 240)}`)] : []),
     ...(tasks.length ? ['Tasks:', ...tasks] : []),
-    ...(answer ? [`Latest result, ${ago(answer.at)}${s.running && s.step !== 'score' ? ' (the team is working on a newer one)' : ''}: ${[...answer.says, ...answer.asks].join(' ')}`] : []),
+    ...(answer ? [`Latest result, ${ago(answer.at)}${s.running && s.step !== 'wait' ? ' (the team is working on a newer one)' : ''}: ${[...answer.says, ...answer.asks].join(' ')}`] : []),
     ...(fs.existsSync(path.join(s.cwd, reportName(id))) ? [`Full report: ${path.join(s.cwd, reportName(id))}`] : answer?.see ? [`Full text: sabha show ${id} ${answer.see}`] : []),
     ...(problems.length ? [`How the team worked: ${problems.length} ${problems.length === 1 ? 'point' : 'points'} to improve, see: sabha insights ${id}`] : []),
     'Latest messages:', ...events.filter((e) => (e.text || e.verb === 'MSG') && !['RATE', 'TIP'].includes(e.verb)).slice(-10).map((e) => `  ${first(write(e), 260)}`),

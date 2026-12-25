@@ -71,74 +71,77 @@ function delivered(c) {
 }
 
 describe('sabha', { concurrency: 4 }, () => {
-  test('a team discusses, votes, waits for approval, works, reviews and scores', async () => {
+  const ORDER = ['--order', 'codex,gemini,claude'];
+  const steps = (c) => verbs(c.log(), 'STEP').map((e) => e.step);
+
+  test('one drafts, one improves, one builds, all check once, the first fixes once and reports', async () => {
     const c = computer(all);
-    const first = await c.run('build me something');
+    const first = await c.run('build me something', ...ORDER);
     assert.equal(first.code, 0, first.err);
     const [id] = c.ids();
-    assert.match(first.out, /Codex leads: 2 of 3 votes/);
+    assert.match(first.out, /Codex drafts, Gemini improves, Claude builds; all check, and Codex fixes and reports/);
     assert.match(first.out, /Approve this plan\?/);
     assert.doesNotMatch(first.out, /\$uq/, 'the person reads the meaning, not the shorthand');
     assert.equal(fs.existsSync(path.join(c.project, 'out.txt')), false, 'nothing is written before the approval');
+    assert.deepEqual(c.calls().filter((x, k, a) => a.findIndex((y) => y.me === x.me) === k).map((x) => x.me), ['codex', 'gemini'], 'the builder costs nothing before the approval');
     assert.ok(c.calls().every((x) => !x.mayWrite));
 
     await c.run('say', id, 'ok');
     await c.until(() => c.log().at(-1).step === 'wait', 'the end');
     const log = c.log();
-    assert.ok(fs.existsSync(path.join(c.project, 'out.txt')));
-    assert.deepEqual(verbs(log, 'TASK').map((t) => [t.task, t.to, t.after]), [['1', 'claude', undefined], ['2', 'gemini', ['1']]].map(([a, b, d]) => [a, b, d ?? []]));
-    const review = c.calls().find((x) => x.input.includes('REVIEW task #1'));
-    assert.match(review.input, /Observed paths .*\+out\.txt/);
-    assert.deepEqual(verbs(log, 'REVIEW').map((r) => [r.by, r.ok]), [['gemini', false], ['gemini', true]]);
-    assert.ok(log.findIndex((e) => e.verb === 'DONE' && e.who === 'gemini') > log.findLastIndex((e) => e.verb === 'REVIEW'), '#2 waits for the review of #1');
-    assert.ok(verbs(log, 'RATE').every((r) => r.who !== r.to));
+    assert.deepEqual(steps(c), ['draft', 'improve', 'gate', 'work', 'look', 'finish', 'wait']);
+    assert.deepEqual(verbs(log, 'TURN').map((e) => e.agent).filter((_, k) => ![3, 4, 5].includes(k)), ['codex', 'gemini', 'claude', 'codex'], 'one after the other');
+    assert.deepEqual(verbs(log, 'TURN').map((e) => e.agent).slice(3, 6).sort(), all, 'and everybody checks');
+    assert.deepEqual(verbs(log, 'REVIEW').map((r) => [r.by, r.ok, r.found]), [['gemini', false, 1]], 'there is no second check');
+    assert.equal(fs.readFileSync(path.join(c.project, 'out.txt'), 'utf8'), 'made by a fake\na line for gemini\n', 'the fix is in the file');
+    const [task] = verbs(log, 'TASK');
+    assert.deepEqual([task.to, task.kind, task.edit, task.see], ['claude', 'code', true, 'gemini-1'], 'the builder gets the improved spec');
+    const build = c.calls().find((x) => x.input.includes('YOUR TASK #1'));
+    assert.match(build.input, /see:gemini-1/);
+    const check = c.calls().find((x) => x.me === 'codex' && x.input.includes('CHECK THE RESULT'));
+    assert.match(check.input, /Observed paths .*\+out\.txt/);
+    assert.match(check.input, /RATE>claude #1/);
+    assert.doesNotMatch(c.calls().find((x) => x.me === 'claude' && x.input.includes('CHECK THE RESULT')).input, /RATE>/, 'nobody rates its own work');
+    assert.ok(verbs(log, 'RATE').length === 2 && verbs(log, 'RATE').every((r) => r.who !== r.to));
+    assert.deepEqual(c.calls().filter((x) => x.mayWrite).map((x) => x.me), ['claude', 'codex'], 'only the building and the fixing may write');
     assert.ok(c.calls().filter((x) => x.me === 'gemini').every((x) => fs.readFileSync(x.args[x.args.indexOf('--settings') + 1], 'utf8').includes('mcp(*)')), 'no MCP tools for a member');
     const claude = c.calls().filter((x) => x.me === 'claude');
-    const [edits, reads] = [true, false].map((w) => claude.filter((x) => x.mayWrite === w));
-    assert.equal(edits.length, 2, 'the work and the fix');
-    for (const kind of [edits, reads]) {
-      assert.equal(new Set(kind.map((x) => x.own)).size, 1, 'Claude keeps one conversation for reading and one for changing files');
-      assert.equal(kind.filter((x) => x.input.includes('LANGUAGE (Sutra)')).length, 1, 'and is told the rules once in each');
-    }
-    assert.notEqual(edits[0].own, reads[0].own);
-    assert.match(edits[0].input, /claude IDEA>all claude would start small/, 'the editing one knows what Claude said before');
-    assert.ok(reads.some((x) => /claude DONE>all #1 fixed it/.test(x.input)), 'and the reading one hears what was done');
-    assert.equal(new Set(c.calls().filter((x) => x.me === 'gemini').map((x) => x.own)).size, 1, 'the others need only one');
+    assert.equal(new Set(claude.map((x) => x.own)).size, 2, 'Claude keeps one conversation for reading and one for changing files');
+    assert.equal(new Set(c.calls().filter((x) => x.me === 'codex').map((x) => x.own)).size, 1, 'the others need only one');
     delivered(c);
 
-    const status = await c.run('status', id);
-    assert.match(status.out, /#1 claude \[done, review passed\]/);
+    assert.match((await c.run('status', id)).out, /#1 claude \[done, fixed after the check\][^]*/);
+    assert.match((await c.run('status', id)).out, /Decided:\n {2}Photos: real ones/);
+    assert.match(fs.readFileSync(path.join(c.project, `report-${id}.md`), 'utf8'), /### What was decided\n\n- Photos: real ones, because gemini is right \(changed; before: none, because we have none\)\n/);
     assert.match((await c.run('show', id, verbs(log, 'SAY')[0].see)).out, /The full answer/);
+    const m = JSON.parse((await c.run('metrics', id)).out);
+    assert.deepEqual([m.turns, m.decisions, m.changed, m.makers, m.reviews, m.defects], [7, 2, 1, 1, 1, 1]);
+    assert.ok(m.phases.thinking.total > 0 && m.phases.making.total > 0 && m.phases.checking.total > 0 && m.phases.rework.total > 0);
     await c.run('rate', id, '2', '#1');
-    const chart = await c.run('chart');
-    assert.match(chart.out, /claude-fake-1 · default\s+2\.0\?/, 'the rating of the person wins');
+    assert.match((await c.run('chart')).out, /claude-fake-1 · default\s+2\.0\?/, 'the rating of the person wins');
     assert.match((await c.run('team')).out, /code 2\.0 \(1\); 0 of 1 changes passed/, 'the next team knows the result');
     const file = path.join(c.root, 'mine.jsonl');
     await c.run('share', file);
     assert.doesNotMatch(fs.readFileSync(file, 'utf8'), /build me|my project|good work/);
   });
 
-  test('the direction is voted, the others check the plan, and a decision can change', async () => {
-    const c = computer(all);
-    const { out } = await c.run('build me something', '--yes');
-    const log = c.log();
-    const [id] = c.ids();
-    assert.deepEqual(verbs(log, 'STEP').map((e) => e.step).slice(0, 8), ['open', 'cross', 'choose', 'plan', 'check', 'plan', 'work', 'plan']);
-    assert.match(out, /Codex's proposal is the base: 2 of 3 votes/);
-    assert.ok(!c.calls().some((x) => x.me === 'codex' && x.input.includes('CHECK THE PLAN')), 'the lead does not check its own plan');
-    assert.match(fs.readFileSync(path.join(c.project, `report-${id}.md`), 'utf8'), /### What was decided\n\n- Photos: real ones, because gemini is right \(changed; before: none, because we have none\)\n/);
-    assert.match((await c.run('status', id)).out, /Decided:\n {2}Photos: real ones/);
-    const m = JSON.parse((await c.run('metrics', id)).out);
-    assert.deepEqual([m.proposals, m.weighed, m.decisions, m.changed, m.makers], [3, 3, 2, 1, 1]);
-    assert.ok(m.phases.thinking.total > 0 && m.phases.making.total > 0 && m.phases.rework.total > 0);
+  test('a small job, a question, talk only, and a team of two take the shorter way', async () => {
+    const [small, question, talk, two] = [computer(all), computer(all), computer(all), computer(['claude', 'codex'])];
+    await Promise.all([small.run('a tiny job', '--yes', ...ORDER), question.run('just a question'), talk.run('build me something', '--talk', ...ORDER), two.run('build me something', '--yes', '--lead', 'claude')]);
+    assert.deepEqual(steps(small), ['draft', 'work', 'look', 'finish', 'wait']);
+    assert.equal(verbs(small.log(), 'TURN').length, 4, 'one colleague checks it');
+    assert.deepEqual(steps(question), ['draft', 'wait']);
+    assert.deepEqual(steps(talk), ['draft', 'improve', 'work', 'look', 'finish', 'wait']);
+    assert.ok(talk.calls().every((x) => !x.mayWrite), 'talk only changes no files');
+    assert.deepEqual(steps(two), ['draft', 'work', 'look', 'finish', 'wait']);
+    assert.equal(verbs(two.log(), 'TASK')[0].to, 'codex');
   });
 
-  test('a small job and a team of two take the shorter way', async () => {
-    const [small, two] = [computer(all), computer(['claude', 'codex'])];
-    await Promise.all([small.run('a tiny job', '--yes'), two.run('build me something', '--yes')]);
-    const steps = (c) => verbs(c.log(), 'STEP').map((e) => e.step);
-    assert.deepEqual(steps(small).slice(0, 3), ['open', 'plan', 'work']);
-    assert.deepEqual(steps(two).slice(0, 5), ['open', 'cross', 'plan', 'check', 'work'], 'two cannot vote: the lead decides after for and against');
+  test('without a word from the person each still gets one part, and a wrong order is refused', async () => {
+    const c = computer(all);
+    await c.run('build me something', '--yes');
+    assert.deepEqual([...verbs(c.log(), 'LEAD')[0].line].sort(), all);
+    assert.match((await c.run('new', 'more', '--order', 'codex,nobody')).err, /nobody is in the order but not in the team/);
   });
 
   test('the same work has one session: a second start joins it', async () => {
@@ -154,7 +157,7 @@ describe('sabha', { concurrency: 4 }, () => {
 
   test('a message reaches a member at work at once', async () => {
     const d = computer(all);
-    const running = d.run('do the slow job', '--lead', 'codex', '--yes', '--rounds', '0');
+    const running = d.run('do the slow job', '--order', 'codex,gemini,claude', '--yes');
     await d.until(() => d.calls().some((x) => x.input.includes('YOUR TASK')), 'the slow task');
     const [id] = d.ids();
     const since = Date.now();
@@ -172,29 +175,27 @@ describe('sabha', { concurrency: 4 }, () => {
   test('an interrupted turn gets its messages again, as its tool may have been stopped before it kept them', async () => {
     await Promise.all(['claude', 'gemini'].map(async (who) => {                // Claude begins its conversation for editing here, Gemini is in the middle of its only one
       const c = computer(all);
-      const running = c.run(`do the slow job for ${who}`, '--lead', 'codex', '--yes', '--rounds', '0');
+      const running = c.run(`do the slow job for ${who}`, ...(who === 'claude' ? ORDER : ['--team', 'gemini']), '--yes');
       await c.until(() => c.calls().some((x) => x.input.includes('YOUR TASK')), 'the slow task');
       await c.until(() => fs.existsSync(path.join(c.project, 'before-interrupt.txt')), 'first edit');
       await c.run('say', c.ids()[0], `@${who} use tabs`);
       await c.until(() => c.calls().some((x) => x.input.includes('your turn was interrupted')), 'the turn to go on');
       const again = c.calls().find((x) => x.input.includes('your turn was interrupted'));
       assert.equal(again.own, c.calls().find((x) => x.me === who && x.input.includes('YOUR TASK')).own, 'in the same conversation');
-      assert.match(again.input, new RegExp(`codex TASK>${who} #1[^]*YOU>${who}: use tabs`), `${who} gets what it had not read for certain, and the new message`);
+      assert.match(again.input, new RegExp(who === 'claude' ? 'codex TASK>claude #1[^]*YOU>claude: use tabs' : 'YOU>gemini: use tabs'), `${who} gets what it had not read for certain, and the new message`);
       assert.equal(again.input.includes('LANGUAGE (Sutra)'), who === 'claude', 'the rules only if the conversation had just begun');
       assert.equal(again.input.includes(`do the slow job for ${who}`), who === 'claude', 'and nothing from finished turns');
       await running;
-      const review = c.calls().find((x) => x.input.includes('REVIEW task #1'));
+      if (who === 'gemini') return delivered(c);
+      const review = c.calls().find((x) => x.input.includes('CHECK THE RESULT'));
       assert.match(review.input, /Observed paths .*\+before-interrupt\.txt/);
       delivered(c);
     }));
   });
 
-  test('what one member asks of another gets done', async () => {
+  test('what one member asks of another gets done, and later wishes take the short way', async () => {
     const c = computer(all);
-    await c.run('a question for codex', '--lead', 'claude', '--rounds', '0', '--yes');
-    const log = c.log();
-    const ask = log.findIndex((e) => e.who === 'claude' && e.verb === 'ASK' && e.text === 'is it safe?');
-    assert.ok(log.slice(ask).some((e) => e.verb === 'TURN' && e.agent === 'codex'), 'the lead asks, codex answers');
+    await c.run('build me something', ...ORDER, '--yes');
     const [id] = c.ids();
     await c.until(() => c.log().at(-1).step === 'wait', 'the first end');
     await c.run('say', id, '@claude get codex to redo the costs');
@@ -203,11 +204,19 @@ describe('sabha', { concurrency: 4 }, () => {
     await c.run('say', id, '@claude why?');
     await c.until(() => c.log().at(-1).verb === 'HEARD', 'a plain answer');
     assert.equal(verbs(c.log(), 'SAY').length, 2, 'a plain answer starts no work');
+    const before = steps(c).length;
+    await c.run('say', id, 'and one more thing');
+    await c.until(() => verbs(c.log(), 'SAY').length === 3 && c.log().at(-1).step === 'wait', 'the small wish');
+    assert.deepEqual(steps(c).slice(before), ['plan', 'work', 'look', 'finish', 'wait']);
+    const middle = steps(c).length;
+    await c.run('say', id, 'now a big one');
+    await c.until(() => verbs(c.log(), 'SAY').length === 4 && c.log().at(-1).step === 'wait', 'the big wish');
+    assert.deepEqual(steps(c).slice(middle), ['plan', 'draft', 'improve', 'work', 'look', 'finish', 'wait']);
   });
 
   test('a member that fails is replaced and the work goes on', async () => {
     const c = computer(all, { FAKE_FAILS: 'claude' });
-    const r = await c.run('build me something', '--lead', 'claude', '--yes');
+    const r = await c.run('build me something', ...ORDER, '--yes');
     const failure = verbs(c.log(), 'LOST').find((e) => e.agent === 'claude');
     assert.equal(failure.reason, 'provider');
     assert.equal(failure.unmetered, 'missing');
@@ -221,7 +230,7 @@ describe('sabha', { concurrency: 4 }, () => {
 
   test('stop ends the work, and a word takes it up again', async () => {
     const c = computer(['claude', 'codex']);
-    const running = c.run('do the slow job', '--lead', 'codex', '--yes', '--rounds', '0');
+    const running = c.run('do the slow job', '--lead', 'codex', '--yes');
     await c.until(() => c.calls().some((x) => x.input.includes('YOUR TASK')), 'the slow task');
     const [id] = c.ids();
     assert.match((await c.run('log', id)).out, /codex +#1 thinks|claude +#1 thinks/, 'the log names who works on what');
@@ -242,7 +251,7 @@ describe('sabha', { concurrency: 4 }, () => {
     const from = c.project;
     const to = path.join(c.root, 'new home');
     fs.mkdirSync(to);
-    const running = c.run('do the slow job', '--lead', 'codex', '--yes', '--rounds', '0');
+    const running = c.run('do the slow job', '--lead', 'codex', '--yes');
     await c.until(() => c.calls().some((x) => x.input.includes('YOUR TASK')), 'the slow task');
     const [id] = c.ids();
     assert.match((await c.run('move', id)).err, /already works in/);
@@ -287,7 +296,7 @@ describe('sabha', { concurrency: 4 }, () => {
 
   test('sabha finds out itself what went wrong, and the lead hears of it', async () => {
     const c = computer(all);
-    await c.run('build me something', '--yes', '--lead', 'claude');
+    await c.run('build me something', '--yes', ...ORDER);
     const [id] = c.ids();
     await c.until(() => c.log().at(-1).step === 'wait', 'the last scores');
     const { out } = await c.run('insights', id);
@@ -301,7 +310,7 @@ describe('sabha', { concurrency: 4 }, () => {
     assert.match(out, /Metered turns/);
     assert.match(out, /Tokens: gemini reached \d times? for a tool it may not use/);
     assert.match(out, /What the members say[^]*codex: the file list was missing/);
-    assert.match(out, /\| Reviews \| 2 \| .* \| \d+ \| 2k \| 40 \|/);
+    assert.match(out, /\| Reviews \| 3 \| .* \| \d+ \| 3k \| 60 \|/);
     assert.equal(fs.readFileSync(path.join(c.root, 'home', 'sessions', id, 'insights.md'), 'utf8').trim(), out.trim());
     assert.ok(!c.calls().some((x) => x.input.includes('Measured in the last round')), 'the first request has no past');
     await c.run('say', id, 'and one more thing');
@@ -310,9 +319,10 @@ describe('sabha', { concurrency: 4 }, () => {
 
   test('the person can change the lead in their own words', async () => {
     const c = computer(all);
-    await c.run('do it: let gemini lead', '--lead', 'codex', '--rounds', '0', '--yes');
-    const log = c.log();
-    assert.equal(verbs(log, 'SET').findLast((e) => e.key === 'lead').value, 'gemini');
+    await c.run('just a question', '--lead', 'codex');
+    await c.run('say', c.ids()[0], 'let gemini lead');
+    await c.until(() => verbs(c.log(), 'SET').length > 1, 'the new lead');
+    assert.equal(verbs(c.log(), 'SET').findLast((e) => e.key === 'lead').value, 'gemini');
   });
 
   test('a desktop app can ask, speak as a guest, and never pass for the person', async () => {

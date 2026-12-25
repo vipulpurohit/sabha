@@ -4,8 +4,8 @@
 
 **One prompt. A whole team of AIs.**
 
-Claude, Codex and Gemini talk your idea through, share the work,<br>
-check each other and bring you the result.
+Claude, Codex and Gemini plan it together, build it,<br>
+check the result and bring it to you.
 
 [Install](#install) &nbsp;•&nbsp; [Start](#start) &nbsp;•&nbsp; [Join in](#join-in-at-any-time) &nbsp;•&nbsp; [Come back later](#come-back-later) &nbsp;•&nbsp; [Safety](#safety) &nbsp;•&nbsp; [Guide](docs/guide.md)
 
@@ -19,10 +19,10 @@ check each other and bring you the result.
 
 ## Why a team?
 
-- **They think before they build.** Each AI researches and proposes on its own. Then they weigh the proposals, vote on a direction and check the plan.
+- **Three heads on one plan.** One AI drafts the plan, a second improves it, a third corrects it and builds.
 - **You decide.** They show you a plan, and your files stay as they are until you type `ok`.
-- **Nobody checks their own work.** Every change is reviewed by another AI.
-- **No fixed boss.** You say who takes part, who leads and how hard they think. Or you let them vote.
+- **One check, one fix.** They all look at the finished result, with real pictures of a web page. The first one fixes it, and it is yours. No endless rounds.
+- **No fixed boss.** You say who takes part, who does which part and how hard they think. Or their scores so far decide.
 - **You see only what matters.** One line for each step, then the result. The rest is there when you ask for it.
 
 ## Install
@@ -47,7 +47,7 @@ Go to your project folder and say what you want:
 sabha "a one-page website for my tea stall"
 ```
 
-1. **Choose the team** in your own words, such as `codex leads, claude on high, no gemini`. Or press Enter and they decide.
+1. **Choose the team** in your own words, such as `codex drafts, claude builds on high, no gemini`. Or press Enter to take everybody.
 2. **Read the plan** and what was decided. Type `ok` to start it, or say what should change.
 3. **Get the result**, and a report in your project folder.
 

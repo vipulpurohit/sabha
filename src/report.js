@@ -57,7 +57,7 @@ export function saveReport(id, cwd) {
   return file;
 }
 
-const STEP = { open: 'First thoughts', cross: 'Discussion', choose: 'Choosing the direction', plan: 'Planning', check: 'Checking the plan', work: 'Work', score: 'Rating each other' };
+const STEP = { draft: 'Spec', improve: 'Improving the spec', plan: 'Planning', work: 'Work', look: 'Reviews', finish: 'Fixes and report', open: 'First thoughts', cross: 'Discussion', score: 'Rating each other' };
 const time = (ms) => (ms < 90_000 ? `${Math.round(ms / 1000)} s` : `${Math.round(ms / 60_000)} min`);
 const short = (n) => (n < 1000 ? String(n) : n < 1e6 ? `${Math.round(n / 1000)}k` : `${(n / 1e6).toFixed(1)}M`);
 const count = (n, one) => `${n} ${one}${n === 1 ? '' : 's'}`;
@@ -67,7 +67,7 @@ const complete = (e) => e.tokens && !e.unmetered && !e.spansGap;
 const partial = (list) => list.filter((e) => e.tokens && !complete(e)).length;
 
 /** Work done a second time: fixes after a review, and tasks given out after the first ones were finished. */
-const rework = (e) => e.what === 'Fixes' || (e.what === 'Work' && e.works > 1);
+const rework = (e) => e.what.startsWith('Fixes') || (e.what === 'Work' && e.works > 1);
 
 /** The last request in numbers, to compare teams, versions and single tools with each other. */
 export function metrics(events) {
@@ -89,7 +89,7 @@ export function metrics(events) {
   return {
     version: part.find((e) => e.version)?.version, seconds, turns: turns.length, notMeasured: turns.filter((e) => !complete(e)).length, tokens: tokens(turns),
     phases: group(phase), members: group((e) => e.agent),
-    lookups: sum(turns, (e) => e.looked), proposals: many('PROP'), weighed: many('WEIGH'), objections: many('NO'), decisions: many('DEC'),
+    lookups: sum(turns, (e) => e.looked), objections: many('NO'), decisions: many('DEC'),
     changed: [...part.filter((e) => e.verb === 'DEC').reduce((m, e) => decide(m, e) ?? m, new Map()).values()].reduce((a, d) => a + d.was.length, 0),
     tasks: many('TASK'), makers: new Set(edits.map((e) => e.to)).size, reviews: many('REVIEW'), defects: sum(part.filter((e) => e.verb === 'REVIEW'), (e) => e.found),
     interrupted: turns.filter((e) => e.why === 'interrupted').length, failed: turns.filter((e) => e.why === 'error').length,
@@ -121,13 +121,13 @@ export function insights(events) {
     const open = t.found.at(-1);
     if (t.found.filter(Boolean).length > 1) {
       problems.push(`Tokens: #${t.id} went through ${count(t.found.length, 'review')}, which found ${t.found.join(', ')} defects${open ? `; the last ${open} were not checked again` : ''}. A clearer test of when it is done, or a smaller task, saves rounds.`);
-    } else if (open) problems.push(`Result: #${t.id} was closed with ${count(open, 'review point')} open.`);
+    } else if (open && !turns.some((e) => e.what === STEP.finish)) problems.push(`Result: #${t.id} was closed with ${count(open, 'review point')} open.`);
     const mean = sum(t.rates, (r) => r.score) / t.rates.length;
     if (mean <= 2.5) problems.push(`Result: #${t.id} by ${t.to} was rated ${mean.toFixed(1)} of 5: ${t.rates.map((r) => r.text).filter(Boolean).join(' / ')}`);
   }
   const used = (e) => (complete(e) ? e.tokens.in + e.tokens.out : 0);
   const all = sum(turns, used);
-  const checks = sum(turns.filter((e) => ['Reviews', 'Fixes'].includes(e.what)), used);
+  const checks = sum(turns.filter((e) => /^(Reviews|Fixes)/.test(e.what)), used);
   if (checks > all / 2) problems.push(`Tokens: reviews and fixes took ${Math.round((100 * checks) / all)}% of measured uncached input and output tokens (${short(checks)} of ${short(all)}) (${turns.filter(complete).length} of ${turns.length} turns metered).`);
   for (const [who, list] of byMember(turns)) {
     const large = list.filter((e) => complete(e) && e.tokens.in > 20_000);
@@ -135,7 +135,7 @@ export function insights(events) {
   }
   const again = sum(turns.filter(rework), used);
   if (again > all / 3) problems.push(`Tokens: ${Math.round((100 * again) / all)}% of measured uncached input and output went into making things again. More research and a clearer brief before the work saves that.`);
-  if (events.some((e) => e.verb === 'STEP' && e.step === 'cross') && turns.some((e) => e.what === 'Work') && !sum(turns, (e) => e.looked)) problems.push('Result: the team planned without looking anything up on the web.');
+  if (events.some((e) => e.verb === 'STEP' && ['improve', 'cross'].includes(e.step)) && turns.some((e) => e.what === 'Work') && !sum(turns, (e) => e.looked)) problems.push('Result: the team planned without looking anything up on the web.');
   if (lost('interrupted').length) problems.push(`Sync: ${count(lost('interrupted').length, 'turn')} had to start again because of a message, after ${time(sum(lost('interrupted'), (e) => e.ms))} of work.`);
   for (const [who, list] of byMember(lost('error'))) problems.push(`Sync: ${who} failed ${count(list.length, 'time')}: ${list.at(-1).error}`);
   for (const [who, list] of byMember(turns.filter((e) => e.refused))) {
@@ -176,7 +176,7 @@ export function insightsText(id) {
     ...(tips.length ? ['## What the members say', '', ...tips.map((t) => `- ${t}`), ''] : []),
     '## The last request in numbers', '',
     `- Uncached tokens: ${['thinking', 'making', 'checking', 'rework', 'rating'].map((p) => `${p} ${share(p)}`).join(', ')}`,
-    `- Thinking: ${m.lookups} web lookups, ${m.proposals} proposals, ${m.weighed} weighed, ${m.objections} objections, ${m.decisions} decisions, ${m.changed} of them changed later`,
+    `- Thinking: ${m.lookups} web lookups, ${m.objections} objections, ${m.decisions} decisions, ${m.changed} of them changed later`,
     `- Making: ${m.tasks} tasks, ${m.makers} makers of files, ${m.reviews} reviews with ${m.defects} points to fix`,
     `- Score: ${m.score.team ?? '–'} by the team, ${m.score.person ?? '–'} by you (sabha rate)`, '',
     '## Where time and tokens went', '', 'Totals include cached input and available partial readings. Metered turns and review shares count only complete readings. Across turns groups usage spanning gaps. Turns include failed and interrupted runs. Older logs may omit retries.', '', ...table('Kind of work', 'what'), '', ...table('Member', 'agent'), ''].join('\n');

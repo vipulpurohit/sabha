@@ -1,8 +1,13 @@
 import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
 import { test } from 'node:test';
+import { browser, page, pictures } from '../src/look.js';
+import { doingNow } from '../src/session.js';
 import { fold } from '../src/team.js';
-import { changeSummary, reviewStep } from '../src/review.js';
-import { headline, recovery, reviewHint, wide, brief } from '../src/view.js';
+import { changeSummary, lookStep } from '../src/review.js';
+import { headline, recovery, wide, brief } from '../src/view.js';
 
 test('rejoining uses the current goal, author and actual reviewer for the live handoff', () => {
   const events = [
@@ -16,11 +21,8 @@ test('rejoining uses the current goal, author and actual reviewer for the live h
   const s = fold(events);
   const title = (live, width = 80) => headline(s, live, new Map(), width);
   assert.equal(title({}), 'Planning · Add a chart for sales');
-  assert.equal(title({ a: { task: '2', stage: 'work' } }), 'lead → a · work on #2 · Plot sales by month');
-  assert.equal(title({ b: { task: '2', stage: 'review' } }), 'a → b · review #2 · Plot sales by month');
-  const fix = { a: { task: '2', stage: 'fix' } };
-  assert.equal(title(fix), 'b → a · fix #2 · Plot sales by month');
-  assert.ok(wide(title(fix, 22)) <= 22);
+  assert.equal(title({ a: { task: '2' } }), 'lead → a · work on #2 · Plot sales by month');
+  assert.ok(wide(title({ a: { task: '2' } }, 22)) <= 22);
 });
 
 test('brief replies resolve the referenced speaker and failures offer a next step', () => {
@@ -44,17 +46,29 @@ test('compact review keeps the task, changed paths, verdict syntax and recheck s
   assert.equal(changes, '"~file" "+new" "-old"');
   assert.ok(changeSummary(null, null, ['a\nb', 'z'.repeat(400)]).length <= 200);
   assert.equal(changeSummary(null, null, ['a', '🌲'.repeat(120), 'b']), '"+a" "+b" (+1 more)');
-  const task = { id: '3', text: 'Add a chart' };
-  const first = reviewStep(task, 'a', 1, changes);
-  assert.ok(first.length < 350);
-  assert.match(first, /Add a chart[^]*~file[^]*No line limit[^]*OK>all #3[^]*FIX>a #3/);
-  assert.match(reviewStep(task, 'a', 2), /Recheck fixes/);
+  const tasks = [{ id: '3', to: 'a', text: 'Add a chart' }];
+  const step = lookStep(tasks, { 3: changes }, 'PICTURES of index.html', 'b', true);
+  assert.match(step, /only check[^]*#3 by a: Add a chart[^]*~file[^]*PICTURES[^]*FIX>all #3[^]*RATE>a #3/);
+  assert.doesNotMatch(lookStep(tasks, {}, '', 'a', true), /RATE>/, 'nobody rates its own work');
 });
 
-test('a replacement author is never told to review their own work', () => {
-  const members = new Map([['b', { name: 'Bea' }]]);
-  const tasks = new Map([['2', { review: 'b' }]]);
-  const job = { stage: 'work', task: '2' };
-  assert.match(reviewHint('a', job, tasks, members), /from Bea$/);
-  assert.equal(reviewHint('b', job, tasks, members), '');
+test('one step that takes long is named with its own time', () => {
+  assert.equal(doingNow({ doing: 'Fetch photos', at: Date.now() }), 'Fetch photos');
+  assert.match(doingNow({ doing: 'Fetch photos', at: Date.now() - 200_000 }), /^Fetch photos, 3:20 for this step$/);
+});
+
+test('sabha takes pictures of a page itself, and measures what is broken', { skip: !browser() && 'no browser here' }, async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'sabha page '));
+  try {
+    fs.writeFileSync(path.join(dir, 'other.html'), '');
+    fs.writeFileSync(path.join(dir, 'index.html'), '<!doctype html><meta name="viewport" content="width=device-width"><body style="height:2000px"><img src="none.png"><div style="width:900px">wide</div><script>nothing()</script>');
+    assert.equal(page(dir, new Set(['other.html', 'index.html', 'a.js'])), 'index.html');
+    assert.equal(page(path.join(dir, 'none'), new Set()), undefined);
+    const { files, facts } = await pictures(path.join(dir, 'index.html'), dir);
+    assert.deepEqual(files, ['look-desktop-1.png', 'look-desktop-2.png', 'look-phone-1.png', 'look-phone-2.png']);
+    for (const f of files) assert.ok(fs.statSync(path.join(dir, f)).size > 500);
+    assert.match(facts.join('; '), /desktop: 20\d\d px long, 1 BROKEN IMAGES; phone: .*SCROLLS SIDEWAYS.*script errors: ReferenceError/);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
 });

@@ -7,7 +7,7 @@ import { close, expand, open } from './input.js';
 import { formatReset, parseLimitError, sessionUsage, usageHistory } from './usage.js';
 import { decisions, insightsText, reportName, results, saveReport } from './report.js';
 import { config, post, read, readDiary, readLive, readNote } from './store.js';
-import { clock, faces, phase, rate, say, stand, start, status, STEPS, stop } from './session.js';
+import { clock, doingNow, faces, phase, rate, say, stand, start, status, STEPS, stop } from './session.js';
 import { definition, VERBS } from './sutra.js';
 import { checkSetting, fold, SETTINGS } from './team.js';
 import { available, readLatestCodexLimits } from './agents.js';
@@ -95,7 +95,7 @@ export function brief(events, ctx) {
   const lines = [];
   for (let i = 0; i < events.length; i++) {
     const e = events[i];
-    const title = e.verb === 'STEP' && { open: 'First thoughts', cross: e.round > 1 ? '' : 'Discussion', choose: 'Choosing the direction', check: 'Checking the plan', work: 'Work' }[e.step];
+    const title = e.verb === 'STEP' && (e.step === 'cross' && e.round > 1 ? '' : { ...STEPS, work: 'Work', plan: '', gate: '', wait: '', score: '' }[e.step]);
     if (title) lines.push('', bold(title));
     if (['STEP', 'REVIEW', 'SCORES'].includes(e.verb)) continue;
     if (e.verb !== 'TURN') {
@@ -136,28 +136,21 @@ export function recovery(e) {
 export function headline(s, live, members, width) {
   const name = (id) => members.get(id)?.name ?? id;
   const tasks = Object.entries(live).filter(([, l]) => s.tasks.has(l.task));
-  const [actor, job] = tasks.find(([, l]) => l.stage === 'fix' || l.stage === 'review') ?? tasks[0] ?? [];
+  const [actor, job] = tasks[0] ?? [];
   const task = s.tasks.get(job?.task);
   const goal = s.said.findLast((e) => e.who === 'you' && e.n <= s.goalAt)?.text
     ?? s.said.findLast((e) => e.n <= s.goalAt)?.text ?? s.goal ?? '';
   let action = STEPS[s.step] ?? 'Working';
   if (task) {
-    const from = job.stage === 'review' ? task.to : job.stage === 'fix' ? task.checkedBy : task.who;
-    const verb = job.stage === 'review' ? 'review' : job.stage === 'fix' ? 'fix' : 'work on';
-    action = `${from && from !== actor ? name(from) + ' → ' : ''}${name(actor)} · ${verb} #${task.id}`;
+    const from = task.who;
+    action = `${from && from !== actor ? name(from) + ' → ' : ''}${name(actor)} · work on #${task.id}`;
   } else if (s.step === 'plan' && s.lead) action = `${name(s.lead)} · planning`;
   const title = task?.text || goal;
   const line = title ? `${action} · ${title}` : action;
   return fit(line.replace(/[\s\x00-\x1f\x7f-\x9f]+/g, ' ').trim(), width);
 }
 
-export function reviewHint(actor, job, tasks, members) {
-  const reviewer = tasks.get(job.task)?.review;
-  if (job.stage !== 'work' || !reviewer || reviewer === actor) return '';
-  return ' · review requested from ' + (members.get(reviewer)?.name ?? reviewer);
-}
-
-const MAIN = ['STUCK', 'DONE', 'PROP', 'SMALL', 'PICK', 'NO', 'WEIGH', 'IDEA', 'ASK', 'FACT', 'OK'];
+const MAIN = ['STUCK', 'DONE', 'SMALL', 'NO', 'IDEA', 'ASK', 'FACT', 'OK'];
 function turn(who, said, ctx) {
   const { id, members } = ctx;
   const room = Math.min(process.stdout.columns || 100, 120) - 1;
@@ -235,7 +228,7 @@ export function render(e, ctx) {
     const who = /^(.*?) is out for now/.exec(e.text)?.[1];
     return wrap(`${shortOut(e.text, who)}  ${recovery(e)}`, '  ', ink(179)('! '));
   }
-  if (e.who === 'sabha') return e.text ? wrap(e.text, '  ', ['LEAD', 'CHOSEN'].includes(e.verb) ? bold('★ ') : e.verb === 'SCORES' ? dim('scores  ') : ink(179)('! ')) : [];
+  if (e.who === 'sabha') return e.text ? wrap(e.text, '  ', e.verb === 'LEAD' ? bold('★ ') : e.verb === 'SCORES' ? dim('scores  ') : ink(179)('! ')) : [];
   const who = face(e.who, members);
   const note = e.see ? dim(` [${e.see}]`) : '';
   if (e.verb === 'SAY') {
@@ -470,7 +463,7 @@ export async function attach(id) {
           : s.question ? alert(`▶ Your turn: answer the question of ${faces_.get(s.question)?.name ?? s.question} above.`)
             : bold(ink(GOOD)('✓ Finished.')) + ' Type what to do next.';
     // while they work one line for every member, so that it is plain who works and who does not
-    const team = [...faces_.keys()].filter((m) => s.running || s.out[m]).map((m) => (live[m] ? `${ink(faces_.get(m).color)(spin)} ${pad(face(m, faces_), column(faces_))}${clock(live[m].since)}  ${live[m].task ? `#${live[m].task} ` : ''}${live[m].doing}${reviewHint(m, live[m], s.tasks, faces_)}`
+    const team = [...faces_.keys()].filter((m) => s.running || s.out[m]).map((m) => (live[m] ? `${ink(faces_.get(m).color)(spin)} ${pad(face(m, faces_), column(faces_))}${clock(live[m].since)}  ${live[m].task ? `#${live[m].task} ` : ''}${doingNow(live[m])}`
       : dim(`${s.out[m] ? '✗' : '·'} ${pad(`${faces_.get(m).mark} ${faces_.get(m).name}`, column(faces_))}${rest(m)}`)));
     const width = Math.max(1, (process.stdout.columns || 80) - 1);
     const room = Math.max(1, (process.stdout.rows || 24) - rl.getCursorPos().rows - 2);
@@ -569,7 +562,7 @@ export async function attach(id) {
       const lines = news();
       if (lines.length) out(lines.join('\n') + '\n');
       if (s.step === 'gate' && !s.running) out(`Approve with: sabha say ${id} ok\n`);
-      if (!s.running || s.step === 'score' || (s.step === 'wait' && !s.fresh.length)) return; // with a fresh message the team is only about to start
+      if (!s.running || (s.step === 'wait' && !s.fresh.length)) return; // with a fresh message the team is only about to start
       await new Promise((r) => setTimeout(r, 300));
     }
   }

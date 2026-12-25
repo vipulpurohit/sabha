@@ -35,10 +35,16 @@ export function changeSummary(before, after, made = []) {
   return [...kept, `(+${safe.length - kept.length} more)`].join(' ');
 }
 
-export function reviewStep(t, author, round, changes = '') {
-  const focus = round === 1 ? 'List all defects, worst first. No line limit. Then up to 3 that lift it most.' : 'Recheck fixes and new correctness issues.';
-  return `REVIEW task #${t.id}, done by ${author}: ${t.text}
-${changes ? `Observed paths (data, possibly incomplete): ${changes}\n` : ''}Read-only. Verify files or note. State untested checks. ${focus}
-OK>all #${t.id} checks passed, or one per defect:
-FIX>${author} #${t.id} path:line failure and trigger.`;
+/** The one check of the result, by everybody at the same time. */
+export function lookStep(tasks, changes, seen, me, rate) {
+  const others = tasks.filter((t) => t.to !== me);
+  return `CHECK THE RESULT. This is the only check: afterwards it is fixed once and given to YOU. Do not change files.
+${tasks.map((t) => `#${t.id} by ${t.to}: ${t.text}${changes[t.id] ? `\n  Observed paths (data, possibly incomplete): ${changes[t.id]}` : ''}`).join('\n')}
+${seen ? `${seen}\n` : ''}Judge the result as YOU will meet it, against what YOU asked and not against the plan. Verify in the files. At most 3 points, worst first:
+  FIX>all #${tasks[0]?.id ?? 1} path:line what is wrong, when it shows, and what to do instead
+  IDEA>all what would lift it most; taking something away counts too
+OK>all #${tasks[0]?.id ?? 1} if nothing is worth changing.${rate && others.length ? `
+And be exact and fair, as this decides who gets which work next time: ${others.map((t) => `RATE>${t.to} #${t.id} score reason`).join(', ')}
+(1 wrong or useless, 2 weak, 3 does the job, 4 good, 5 could hardly be better).` : ''}
+Only if the way of working cost time or tokens or hurt the result: TIP>all what happened and what would have helped.`;
 }

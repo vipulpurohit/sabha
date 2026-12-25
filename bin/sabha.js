@@ -19,8 +19,8 @@ import { checkSetting, fold, SETTINGS, understand, work } from '../src/team.js';
 import { attach, bold, dim, ink } from '../src/view.js';
 
 const USAGE = `
-sabha lets Claude, Codex and Gemini work on one task together. You say what you want. They discuss it,
-make a plan, do the work, check each other and write you a report.
+sabha lets Claude, Codex and Gemini work on one task together. You say what you want. One drafts
+the plan, one improves it, one builds, all check the result, and you get a report.
 
 ${bold('START')}
   sabha                          run it in your project folder; it asks what you want
@@ -63,8 +63,8 @@ ${bold('YOUR TEAM')}
 ${bold('FOR SCRIPTS AND OTHER TOOLS')}
   sabha "what you want" --team claude/opus@high,codex --lead codex --yes
     --team                       members, each with model and effort (low, medium, high, xhigh, max) if you like
-    --lead codex                 who leads; "vote" lets them choose
-    --rounds 2                   how long they discuss; 0 = quick, straight to a plan
+    --lead codex                 who drafts the plan, and at the end fixes and reports
+    --order codex,gemini,claude  who drafts, who improves and who builds; else sabha goes by their scores
     --talk                       only discuss, change no files
     --yes                        start without asking you to approve the plan
   sabha set lead=codex           the same for every time: ${Object.keys(SETTINGS).join(', ')}
@@ -96,13 +96,13 @@ async function ask(question, optional) {
 }
 
 const roster = (members, lead) => [...members.values()].map((m) => `  ${ink(m.color)(`${m.mark} ${m.name}`)} ${dim(`${m.model ?? 'its default model'} · ${m.level ?? 'its default effort'}`)}${m.id === lead ? bold('  ★ leads') : ''}`).join('\n');
-const chosen = (set, clis) => [roster(team(set.team, clis), set.lead), (set.lead ?? 'vote') === 'vote' && team(set.team, clis).size > 1 ? dim('  The team votes for its lead.') : '',
-  set.wishes ? `  ${set.wishes}` : '', ...['talk', 'auto', 'rounds', 'score'].filter((k) => set[k]).map((k) => dim(`  ${k} = ${set[k]}: ${SETTINGS[k]}`))].filter(Boolean).join('\n');
+const chosen = (set, clis) => [roster(team(set.team, clis), set.lead), !set.order && team(set.team, clis).size > 1 ? dim('  Who drafts, improves and builds: by their scores so far.') : '',
+  set.wishes ? `  ${set.wishes}` : '', ...['order', 'talk', 'auto', 'score'].filter((k) => set[k]).map((k) => dim(`  ${k} = ${set[k]}: ${SETTINGS[k]}`))].filter(Boolean).join('\n');
 
 /** Asks, in plain language, who takes part and who leads. */
 async function setUp(clis, cfg, set) {
   const usual = { ...cfg, agents: undefined, ...set };
-  let question = `\n${bold('The team')}\n${chosen(usual, clis)}\n\n${bold('Press Enter to start with this team.')} Or say what you want instead, for example: codex leads, no gemini`;
+  let question = `\n${bold('The team')}\n${chosen(usual, clis)}\n\n${bold('Press Enter to start with this team.')} Or say what you want instead, for example: claude builds, no gemini`;
   for (;;) {
     const answer = await ask(question, true);
     if (!answer) return set;
@@ -132,15 +132,16 @@ async function begin(text, flags, fresh) {
   const cfg = config();
   const clis = available(cfg);
   if (!Object.keys(clis).length) throw new Error(`No AI tool was found on this computer. Install at least one, better two:\n${missing(clis).map((m) => `  ${m.name}: ${m.install}`).join('\n')}`);
-  const set = Object.fromEntries(Object.entries({ team: flags.team, lead: flags.lead, rounds: flags.rounds, talk: flags.talk && 'yes', auto: flags.yes && 'yes' }).filter(([, v]) => v));
+  const set = Object.fromEntries(Object.entries({ team: flags.team, lead: flags.lead, order: flags.order, talk: flags.talk && 'yes', auto: flags.yes && 'yes' }).filter(([, v]) => v));
   for (const [key, value] of Object.entries(set)) checkSetting(key, value, clis);
   if (!text) {
     if (!tty) throw new Error('Say what the team should work on: sabha "your idea"');
     text = await ask(`\n${bold('What should the team work on?')}`);
   }
-  if (tty && !flags.team && !flags.lead) await setUp(clis, cfg, set);
+  if (tty && !flags.team && !flags.lead && !flags.order) await setUp(clis, cfg, set);
   const members = team(set.team ?? cfg.team, clis);
   if (set.lead && set.lead !== 'vote' && !members.has(set.lead)) throw new Error(`${set.lead} should lead but is not in the team: ${[...members.keys()].join(', ')}`);
+  for (const w of (set.order ?? cfg.order ?? '').split(',').map((x) => x.trim()).filter(Boolean)) if (!members.has(w)) throw new Error(`${w} is in the order but not in the team: ${[...members.keys()].join(', ')}`);
   const id = create(process.cwd());
   // the usual choices are written down too, so that a later change of them does not change this session
   for (const key of Object.keys(SETTINGS)) if (set[key] ?? cfg[key]) post(id, { who: 'you', person: true, verb: 'SET', key, value: set[key] ?? cfg[key], start: true });
@@ -224,7 +225,7 @@ const latest = (id) => id ?? need(here(process.cwd())[0]?.id, 'The session id');
 
 async function main() {
   const { values: flags, positionals: [command, ...rest] } = parseArgs({ allowPositionals: true, options: {
-    team: { type: 'string' }, lead: { type: 'string' }, rounds: { type: 'string' }, talk: { type: 'boolean' }, yes: { type: 'boolean', short: 'y' },
+    team: { type: 'string' }, lead: { type: 'string' }, order: { type: 'string' }, talk: { type: 'boolean' }, yes: { type: 'boolean', short: 'y' },
     glob: { type: 'string' }, limit: { type: 'string' }, literal: { type: 'boolean' }, 'ignore-case': { type: 'boolean', short: 'i' }, session: { type: 'string' },
     as: { type: 'string' }, html: { type: 'string' }, help: { type: 'boolean', short: 'h' }, version: { type: 'boolean', short: 'v' } } });
   if (flags.help || command === 'help') return say_(rest[0] === 'more' ? MORE : USAGE);

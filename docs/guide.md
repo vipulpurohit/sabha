@@ -3,7 +3,7 @@
 Everything beyond the [README](../README.md). `lotus-16` stands for the name of your own task.
 
 - [Choose your team](#choose-your-team)
-- [How they decide](#how-they-decide)
+- [How they work](#how-they-work)
 - [While they work](#while-they-work)
 - [The report](#the-report)
 - [One task, one session](#one-task-one-session)
@@ -21,7 +21,7 @@ sabha asks at the start who takes part, who leads and how hard each should think
 
 > codex leads, claude opus on high and also a sonnet, no gemini
 
-Press Enter instead, and everybody takes part and they vote for the lead. No role is built in.
+Press Enter instead, and everybody takes part. Their scores so far decide who does which part; without scores it is drawn by lot. No role is built in.
 
 To use the same team every time:
 
@@ -39,29 +39,37 @@ sabha "what you want" --team claude/opus@high,codex@max --lead codex --yes
 | Option | |
 |---|---|
 | `--team claude/opus@high,codex` | members, each with model and effort if you like: `low`, `medium`, `high`, `xhigh`, `max` |
-| `--lead codex` | who leads; `vote` lets them choose |
-| `--rounds 2` | how long they discuss; `0` is quick and goes straight to a plan |
+| `--lead codex` | who drafts the plan, and at the end fixes and reports |
+| `--order codex,gemini,claude` | who drafts, who improves and who builds |
 | `--talk` | only discuss, change no files |
 | `--yes` | start without asking you to approve the plan |
 
-`sabha set lead=codex` keeps one of them for every time: `team`, `lead`, `rounds`, `talk`, `auto`, `score`, and `wishes` for how the team should work.
+`sabha set lead=codex` keeps one of them for every time: `team`, `lead`, `order`, `talk`, `auto`, `score`, and `wishes` for how the team should work.
 
-**To make it cheaper:** fewer members, lower effort, `--rounds 0`, and `sabha set score=no`. Each step is one turn for each member, from the limits of your own plans.
+**To make it cheaper:** fewer members and lower effort. With three members a new piece of work takes seven turns, from the limits of your own plans.
 
-## How they decide
+## How they work
 
-1. **Research and propose.** Each member looks things up on its own and proposes the best result it can imagine.
-2. **For and against.** They weigh each other's proposals. Whoever finds a problem looks for a way to solve it first.
-3. **Vote.** With three members or more, more than half of the votes choose the direction. Without a majority, or with two members, the lead decides and says why.
-4. **Plan.** The lead writes down the decisions and gives out the work. What must feel like one piece is made by one member.
-5. **Check the plan.** The others look for what is missing before anything is made.
-6. **Make and look again.** After the work the lead asks whether each decision still holds. A decision that changes is shown with what it replaced.
+One after the other, on one thing:
 
-Small jobs skip 2, 3 and 5. If you left something open, the team uses a believable sample and tells you what is made up. The final decisions are in the result, in the report and in `sabha status`.
+1. **Draft.** The first member looks up what matters and writes a short spec.
+2. **Improve.** The second checks it, cuts what is too much and writes it again, better.
+3. **Your `ok`.** You see the plan and the decisions. Nothing has been built yet.
+4. **Correct and build.** The third reads the spec once more, corrects it and makes everything: material, text and code.
+5. **Check.** Everybody looks at the result at the same time, with at most three points each. For a web page sabha takes pictures of it, desktop and phone, and measures broken images, sideways scrolling and script errors.
+6. **Fix and report.** The first member takes over the points that make it better, fixes them and reports. That is the end: there is no second check, and the report says what is not checked.
+
+A question is answered at once. A small change skips step 2, and one colleague checks it. With two members the second corrects and builds. In a team of four or more, the others only check.
+
+What you say afterwards goes to the first member. It answers, gives out a small task, or takes a big wish through all the steps again.
+
+If you left something open, the team uses a believable sample and tells you what is made up. The final decisions are in the result, in the report and in `sabha status`.
+
+The pictures need Chrome, Edge or Chromium on your computer. Without one the check goes by the files, and the report says so.
 
 ## While they work
 
-A one-line heading shows the current goal and who is taking over. For example, `Claude → Gemini · review #2 · Plot sales by month` means Gemini is checking Claude's work. Use `/more` for the full exchange and `/log` for failure details.
+A one-line heading shows the current goal and who is taking over. For example, `Codex → Claude · work on #1` means Claude is building what Codex asked for. When one single step takes longer than a minute, its own time stands beside it, so you see what everybody waits for. Use `/more` for the full exchange and `/log` for failure details.
 
 Reviewers get a short list of observed paths. `+` marks additions, `~` metadata changes and `-` removals. These hints can include concurrent changes. For home directories, filesystem roots and projects over 500 listed files, Sabha relies on reported creations. The list can be incomplete.
 
@@ -140,7 +148,7 @@ An app speaks as a guest under its own name. Approving a plan is a separate step
 
 ## Who is good at what
 
-At the end the members score each other's tasks from 1 to 5, never their own. Each score is kept with the kind of work, the exact model and its effort. The next vote and the next plan take these results into account.
+While they check, the members score the work from 1 to 5, never their own. Each score is kept with the kind of work, the exact model and its effort. Who gets which part next time depends on these results.
 
 ```bash
 sabha chart                     # in the terminal
@@ -153,7 +161,7 @@ Read it with care: fewer than five tasks prove little, and members know whose wo
 
 ## What went wrong
 
-After each request sabha looks through its own log for wasted tokens, waiting and weak results: a task that needed many reviews, a turn lost to an error, a tool that was refused, a question nobody answered, a low score. This costs no tokens, as it is counted and not asked.
+After each request sabha looks through its own log for wasted tokens, waiting and weak results: work that had to be made again, a turn lost to an error, a tool that was refused, a question nobody answered, a low score. This costs no tokens, as it is counted and not asked.
 
 ```bash
 sabha usage lotus-16      # exact totals and history, optionally followed by a member name
@@ -166,10 +174,11 @@ The lead gets the three biggest points before it plans your next request, so tha
 
 ## Safety in detail
 
-- While they talk, plan and review, members are held to reading: Claude has no tools to write or run, Codex runs in its read-only sandbox, and Gemini's writing and commands are denied. No member gets your MCP servers.
+- While they plan and check, members are held to reading: Claude has no tools to write or run, Codex runs in its read-only sandbox, and Gemini's writing and commands are denied. No member gets your MCP servers.
+- For the pictures sabha opens the page the team made in a browser of its own, without your profile, cookies or sign-ins, and closes it again.
 - `sabha files [subdir]` and `sabha grep <pattern> [subdir]` provide scoped, pure-Node read-only search inside the session's project and notes folders (ignoring `.git`, `node_modules`, binary files, and symlinks that leave the scope). When a member runs them, `SABHA_IN` locks the search to that session.
 - For agents without native search (currently Gemini/`agy`, where `run_command(*)` remains denied until per-CLI rules are verified separately), sabha adds a capped project file list to the first prompt (skipped for the home folder) and handles read-only `SEARCH>sabha files|grep` requests directly in-protocol (up to 4 rounds) without relaxing any CLI write restrictions.
-- Only tasks marked "changes files" may write, one at a time, after your `ok`, and another member reviews each. With `--yes` they start without your `ok`. Claude then works in its `auto` permission mode, Codex and Gemini in their sandboxes.
+- Only tasks marked "changes files" may write, one at a time, after your `ok`. A colleague checks the result once; the fixes after that check are not checked again. With `--yes` they start without your `ok`. Claude then works in its `auto` permission mode, Codex and Gemini in their sandboxes.
 - The talk is stored in `~/.sabha`, readable by your user only. Each tool sends what it reads to its own maker, as always.
 
 ## Add another AI

@@ -27,21 +27,20 @@ if (me === 'gemini' && !fails && !/was refused/.test(memory)) {                /
 }
 
 const steps = {
-  'FIRST THOUGHTS': () => `Some words before the lines.\n- **IDEA>all** ${me} would start small\nASK>codex why not $uq?\nDEF $uq = the upload queue\n${/tiny job/.test(input) ? 'SMALL>all just do it' : `PROP>all the ${me} way`}\nCAN>all my part\nVOTE>${me === 'codex' ? 'claude' : 'codex'} fits best\n---\nLong detail of ${me}`,
-  'CROSS-QUESTIONS': () => 'OK>all ^4 agreed\nWEIGH>codex for: quick; against: plain; better if: bold',
-  'CHOOSE THE DIRECTION': () => `PICK>${me === 'codex' ? 'gemini' : 'codex'} it is best`,
-  'CHECK THE PLAN': () => (me === 'gemini' ? 'NO>all the photos are missing' : 'OK>all it stands'),
+  'YOU ARE FIRST': () => {
+    if (/just a question/.test(memory)) return 'SAY>you the answer';
+    return `Some words before the lines.\n- **PLAN>all** kind:code +edit ${/slow job/.test(memory) ? 'do the slow job' : 'small first'}\nDEF $uq = the upload queue\nDEC>all photos: none, because we have none\n${/tiny job|slow job/.test(memory) ? 'SMALL>all just do it\n' : ''}---\nSpec of ${me}`;
+  },
+  'YOU ARE SECOND': () => `PLAN>all kind:code +edit write out.txt for $uq\nDEC>all Photos: real ones, because ${me} is right\n---\nBetter spec of ${me}`,
   'YOU LEAD': () => {
     if (/has not started/.test(input)) return 'TASK>codex #1 kind:research redo the costs';
-    if (/question for codex/.test(memory) && !/CROSS-QUESTIONS/.test(memory)) return 'ASK>codex is it safe?';
-    if (/slow job/.test(memory) && !/Tasks:/.test(input)) return `TASK>${/slow job for gemini/.test(memory) ? 'gemini' : 'claude'} #1 kind:code +edit do the slow job`;
-    if (/let gemini lead/.test(memory)) return 'SET lead=gemini';
-    if (/The team checked your plan/.test(input)) return 'DEC>all Photos: real ones, because gemini is right';
-    if (!/Tasks:/.test(input)) return 'PLAN>all small first\nDEC>all photos: none, because we have none\nTASK>claude #7 kind:code +edit review:gemini write out.txt\nTASK>gemini #8 kind:research after:#7 read out.txt';
+    if (/let gemini lead/.test(input)) return 'SET lead=gemini';
+    if (/a big one/.test(input)) return 'TALK>all a new page';
+    if (/one more thing/.test(input)) return 'TASK>claude #7 kind:code +edit write out.txt';
     return 'SAY>you all is done\n---\nThe full answer';
   },
   'YOUR TASK': () => {
-    if (/slow job/.test(input) && !/use tabs/.test(memory)) {
+    if (/slow job/.test(memory) && !/use tabs/.test(memory)) {
       if (mayWrite) fs.writeFileSync('before-interrupt.txt', 'first attempt');
       Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 25_000);
       return 'DONE>all #1 finished without hearing';
@@ -55,14 +54,14 @@ const steps = {
     }
     return `DONE>all #1 made it${/use tabs/.test(memory) ? ' with tabs' : ''}`;
   },
-  'REVIEW task': () => {
-    const seen = path.join(dir, 'reviewed');
-    if (fs.existsSync(seen)) return 'OK>all #1 checked again';
-    fs.writeFileSync(seen, '');
-    return 'FIX>claude out.txt:1 no line for me';
+  'CHECK THE RESULT': () => {
+    const rate = [...input.matchAll(/RATE>(\w+) #(\d+)/g)].map(([, who, n]) => `RATE>${who} #${n} 4 good work`).join('\n');
+    return `${me === 'gemini' ? 'FIX>all #1 out.txt:1 no line for me' : 'OK>all #1 it stands'}\n${rate}${me === 'codex' ? '\nTIP>all the file list was missing' : ''}`;
   },
-  'The review by': () => 'DONE>all fixed it',
-  'SCORES.': () => ([...input.slice(input.lastIndexOf('SCORES.')).matchAll(/#(\d+) by (\w+)/g)].map(([, n, who]) => `RATE>${who} #${n} 4 good work`).join('\n') || 'RATE>codex 5 clear').concat(me === 'codex' ? '\nTIP>all the file list was missing' : ''),
+  'YOU FINISH THIS': () => {
+    if (mayWrite) fs.appendFileSync('out.txt', 'a line for gemini\n');
+    return 'SAY>you all is done\n---\nThe full answer';
+  },
   'YOU spoke to you by name': () => `ANS>you because it is simple${/get codex to/.test(input) ? '\nTASK>codex please redo the costs' : ''}`,
 };
 const at = Object.keys(steps).map((k) => [memory.lastIndexOf(k), k]).sort((a, b) => b[0] - a[0])[0][1];

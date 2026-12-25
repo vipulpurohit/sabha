@@ -1,7 +1,7 @@
 {
   "name": "sabha",
-  "version": "0.3.0",
-  "description": "One prompt, a whole team: Claude, Codex, Gemini and other AI CLIs discuss, divide the work, build it and review each other.",
+  "version": "0.4.0",
+  "description": "One prompt, a whole team: Claude, Codex, Gemini and other AI CLIs plan together, build, check once and fix.",
   "type": "module",
   "bin": {
     "sabha": "bin/sabha.js"
