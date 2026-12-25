@@ -10,7 +10,7 @@ const flag = (name) => (args.includes(name) ? args[args.indexOf(name) + 1] : und
 const thread = me === 'claude' ? flag('--resume') : me === 'gemini' ? flag('--conversation') : args[1] === 'resume' ? args.at(-2) : undefined;
 const mayWrite = args.includes('auto') || args.includes('sandbox_mode=workspace-write');
 const own = thread ?? `${me}-${crypto.randomUUID()}`;                        // not the process number: Windows gives the same one out again
-fs.appendFileSync(path.join(dir, 'calls.jsonl'), JSON.stringify({ me, thread, own, mayWrite, args, input }) + '\n');
+fs.appendFileSync(path.join(dir, 'calls.jsonl'), JSON.stringify({ at: Date.now(), me, thread, own, mayWrite, args, input }) + '\n');
 
 const calls = fs.readFileSync(path.join(dir, 'calls.jsonl'), 'utf8').trim().split('\n').map((l) => JSON.parse(l)).filter((c) => c.own === own).map((c) => c.input);
 const turns = calls.length;                                                    // the real Codex and Gemini count the whole conversation so far
@@ -39,6 +39,7 @@ const steps = {
   },
   'YOUR TASK': () => {
     if (/slow job/.test(input) && !/use tabs/.test(memory)) {
+      if (mayWrite) fs.writeFileSync('before-interrupt.txt', 'first attempt');
       Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 25_000);
       return 'DONE>all #1 finished without hearing';
     }

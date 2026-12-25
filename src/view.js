@@ -4,6 +4,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import readline from 'node:readline';
 import { close, expand, open } from './input.js';
+import { sessionUsage, usageHistory } from './usage.js';
 import { insightsText, reportName, results, saveReport } from './report.js';
 import { config, post, read, readDiary, readLive, readNote } from './store.js';
 import { clock, faces, phase, rate, say, stand, start, status, STEPS, stop } from './session.js';
@@ -108,6 +109,46 @@ export function brief(events, ctx) {
   return lines;
 }
 
+function recipient(e, events) {
+  if (e.to && e.to !== 'all' && e.to !== e.who) return e.to;
+  return e.re?.map((n) => events[n - 1]?.who).find((w) => w && w !== e.who && w !== 'sabha');
+}
+
+export function recovery(e) {
+  if (e.reason === 'timeout' || /\b(?:timed out|ETIMEDOUT)\b/i.test(e.text)) return 'Split the task into smaller steps and retry the unfinished part.';
+  if (e.reason === 'spawn') return 'Check the command and permissions with sabha team.';
+  if (e.reason === 'refused') return 'Check which tools this task allows. See /log.';
+  if (e.reason === 'empty') return e.custom ? 'Check the CLI output format and text mapping in config.json.' : 'Check /log and verify the CLI returns a response.';
+  if (/usage limit|quota|rate limit|\b(?:HTTP(?:\/\d(?:\.\d)?)?|status(?: code)?)[: ]+429\b/i.test(e.text)) return 'Wait for the limit to reset or choose another agent.';
+  if (/login|log in|authentication|unauthorized|\b(?:HTTP(?:\/\d(?:\.\d)?)?|status(?: code)?)[: ]+401\b/i.test(e.text)) return 'Sign in to the agent CLI, then retry.';
+  return 'Check /log for the failed command before retrying.';
+}
+
+// Derive the goal from the current request and the handoff from live work, including after rejoining.
+export function headline(s, live, members, width) {
+  const name = (id) => members.get(id)?.name ?? id;
+  const tasks = Object.entries(live).filter(([, l]) => s.tasks.has(l.task));
+  const [actor, job] = tasks.find(([, l]) => l.stage === 'fix' || l.stage === 'review') ?? tasks[0] ?? [];
+  const task = s.tasks.get(job?.task);
+  const goal = s.said.findLast((e) => e.who === 'you' && e.n <= s.goalAt)?.text
+    ?? s.said.findLast((e) => e.n <= s.goalAt)?.text ?? s.goal ?? '';
+  let action = STEPS[s.step] ?? 'Working';
+  if (task) {
+    const from = job.stage === 'review' ? task.to : job.stage === 'fix' ? task.checkedBy : task.who;
+    const verb = job.stage === 'review' ? 'review' : job.stage === 'fix' ? 'fix' : 'work on';
+    action = `${from && from !== actor ? name(from) + ' → ' : ''}${name(actor)} · ${verb} #${task.id}`;
+  } else if (s.step === 'plan' && s.lead) action = `${name(s.lead)} · planning`;
+  const title = task?.text || goal;
+  const line = title ? `${action} · ${title}` : action;
+  return fit(line.replace(/[\s\x00-\x1f\x7f-\x9f]+/g, ' ').trim(), width);
+}
+
+export function reviewHint(actor, job, tasks, members) {
+  const reviewer = tasks.get(job.task)?.review;
+  if (job.stage !== 'work' || !reviewer || reviewer === actor) return '';
+  return ' · review requested from ' + (members.get(reviewer)?.name ?? reviewer);
+}
+
 const MAIN = ['STUCK', 'DONE', 'NO', 'IDEA', 'ASK', 'FACT', 'OK'];
 function turn(who, said, ctx) {
   const { id, members } = ctx;
@@ -124,8 +165,9 @@ function turn(who, said, ctx) {
     const fixes = only('FIX');
     const checked = fixes[0] ?? rest.find((l) => l.verb === 'OK' && l.task);
     const main = MAIN.map((v) => rest.find((l) => l.verb === v)).find(Boolean) ?? rest[0];
-    const to = main.to !== who && members.get(main.to);
-    const text = checked ? `checked #${checked.task}: ${fixes.length ? `${fixes.length} point${fixes.length === 1 ? '' : 's'} to fix` : 'all right'}`
+    const target = recipient(checked ?? main, ctx.events);
+    const to = target && members.get(target);
+    const text = checked ? `${to ? '→ ' + to.name + ' · ' : ''}checked #${checked.task}: ${fixes.length ? `${fixes.length} point${fixes.length === 1 ? '' : 's'} to fix · ${words(fixes[0])}` : 'all right'}`
       : `${{ DONE: ink(GOOD)('✓ '), STUCK: alert('✗ ') }[main.verb] ?? ''}${main.task ? `#${main.task} ` : ''}${to ? `→ ${to.name}: ` : ''}${words(main).replace(/^#\d+:? /, '')}`;
     const more = !checked && rest.length > 1 ? ` (+${rest.length - 1} more)` : '';
     lines.push(fit(`  ${name(who)}${text}`, room - more.length) + dim(more));
@@ -177,6 +219,7 @@ export function render(e, ctx) {
   if (e.verb === 'TIP') return [];
   if (e.verb === 'RATE') return e.person ? mine(`rated ${e.task ? `#${e.task}` : 'the work'} ${e.score} of 5`) : [];
   if (e.verb === 'SET') return e.start ? [] : e.person ? mine(`set ${e.key} = ${e.value}`) : wrap(`${e.key} = ${e.value}`, '    ', `${face(e.who, members)} ${dim('sets')} `);
+  if (e.verb === 'OUT') return wrap(`${e.text}  ${recovery(e)}`, '  ', ink(179)('! '));
   if (e.who === 'sabha') return e.text ? wrap(e.text, '  ', e.verb === 'LEAD' ? bold('★ ') : e.verb === 'SCORES' ? dim('scores  ') : ink(179)('! ')) : [];
   const who = face(e.who, members);
   const note = e.see ? dim(` [${e.see}]`) : '';
@@ -193,7 +236,7 @@ export function render(e, ctx) {
     return [`  ${bold(`#${e.task}`)} ${face(e.to, members)} ${dim(about)}`, ...wrap(plainWords(e.text), '     ')];
   }
   if (definition(e)) return [];                                              // the person reads the meaning wherever the term is used
-  const about = e.to !== 'all' && e.to !== e.who ? e.to : e.re?.map((n) => events[n - 1]?.who).find((w) => w && w !== e.who && w !== 'sabha');
+  const about = recipient(e, events);
   const task = e.task && !e.text.includes(`#${e.task}`) ? `#${e.task} ` : '';
   const mark = e.verb === 'DONE' ? '✓ ' : e.verb === 'STUCK' ? '✗ ' : '';
   return row(who, VERBS[e.verb] ?? e.verb.toLowerCase(), `${about ? `→ ${members.get(about)?.name ?? about}: ` : ''}${mark}${task}${e.text}`, note);
@@ -250,6 +293,7 @@ const HELP = `
     stop               stop the work
 
   ${bold('To read')}
+    /usage [agent]     exact tokens, times and run history
     /report            the whole result, and the file it is saved in
     /more              everything the agents said to each other
 
@@ -267,6 +311,26 @@ const HELP_MORE = `
     /set lead=gemini   change ${Object.keys(SETTINGS).join(', ')}; or just say it in a message
 `;
 
+const compact = new Intl.NumberFormat('en', { notation: 'compact', maximumFractionDigits: 1 });
+
+// Keep the total visible even when the input line or a short terminal crowds out the table.
+export function usagePanel({ all, members }, width, height) {
+  if (height < 1 || width < 1) return [];
+  const tokens = (r, key) => !r.runs ? '0' : !r.measured ? '–' : compact.format(r[key]) + (r.complete < r.runs ? '*' : '');
+  const time = (r) => !r.runs ? '0s' : !r.timed ? '–' : (r.ms < 60000 ? (r.ms / 1000).toFixed(1) + 's' : Math.floor(r.ms / 60000) + 'm' + String(Math.floor(r.ms / 1000) % 60).padStart(2, '0')) + (r.timed < r.runs ? '*' : '');
+  const summary = () => [fit(bold(`${all.runs} runs · ${tokens(all, 'total')} tokens · agent time ${time(all)} · /usage`), width)];
+  if (height < members.size + 2 || width < 27) return summary();
+  const row = ([name, r]) => [fit(name, Math.min(20, Math.floor(width / 3))), String(r.runs), tokens(r, 'total'), time(r), tokens(r, 'input'), tokens(r, 'cached'), tokens(r, 'output')];
+  const rows = [['/usage', 'Runs', 'Tokens', 'Agent time', 'In', 'Cached', 'Out'], row(['Total', all]), ...[...members].map(row)];
+  const widths = rows[0].map((_, i) => Math.max(...rows.map((r) => wide(r[i]))));
+  const count = [7, 4, 3].find((n) => widths.slice(0, n).reduce((a, b) => a + b, 0) + (n - 1) * 2 <= width);
+  if (!count) return summary();
+  return rows.map((r, i) => {
+    const line = r.slice(0, count).map((v, j) => j ? v.padStart(widths[j]) : v.padEnd(widths[j])).join('  ');
+    return i === 0 ? dim(line) : i === 1 ? bold(line) : line;
+  });
+}
+
 /** Shows a session and lets the person speak. Without a terminal it prints until the session needs somebody. */
 export async function attach(id) {
   const tty = process.stdout.isTTY && process.stdin.isTTY;
@@ -276,6 +340,7 @@ export async function attach(id) {
     completer: (l) => { const m = /@[\w-]*$/.exec(l); return m ? [['all', ...members().keys()].map((k) => `@${k} `).filter((k) => k.startsWith(m[0])), m[0]] : [[], l]; } }) : null;
   const out = (s) => process.stdout.write(s);
 
+  let totals = sessionUsage(read(id), members().keys());
   const bottom = (s, faces_) => {
     const live = readLive(id);
     const spin = '⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏'[tick % 10];
@@ -284,7 +349,7 @@ export async function attach(id) {
       const next = tasks.find((t) => t.to === m && t.status === 'todo');
       const before = next?.after.filter((a) => s.tasks.get(a)?.status === 'todo').map((a) => `#${a}`);
       if (s.out[m]) return s.out[m].replace(/^.*? is out for now/, 'out');
-      if (next) return before.length ? `waits for ${before.join(', ')}, then does #${next.id}` : `next: #${next.id}`;
+      if (next) return before.length ? `after ${before.join(', ')} → #${next.id} ${next.text}` : `next: #${next.id} ${next.text}`;
       return s.spoke[m] > s.stepAt ? 'ready' : 'nothing to do';
     };
     const done = tasks.filter((t) => t.status === 'done' && !Object.values(live).some((l) => l.task === t.id)).length;
@@ -296,9 +361,17 @@ export async function attach(id) {
           : s.question ? alert(`▶ Your turn: answer the question of ${faces_.get(s.question)?.name ?? s.question} above.`)
             : bold(ink(GOOD)('✓ Finished.')) + ' Type what to do next.';
     // while they work one line for every member, so that it is plain who works and who does not
-    const team = [...faces_.keys()].filter((m) => s.running || s.out[m]).map((m) => (live[m] ? `${ink(faces_.get(m).color)(spin)} ${pad(face(m, faces_), column(faces_))}${clock(live[m].since)}  ${live[m].task ? `#${live[m].task} ` : ''}${live[m].doing}`
+    const team = [...faces_.keys()].filter((m) => s.running || s.out[m]).map((m) => (live[m] ? `${ink(faces_.get(m).color)(spin)} ${pad(face(m, faces_), column(faces_))}${clock(live[m].since)}  ${live[m].task ? `#${live[m].task} ` : ''}${live[m].doing}${reviewHint(m, live[m], s.tasks, faces_)}`
       : dim(`${s.out[m] ? '✗' : '·'} ${pad(`${faces_.get(m).mark} ${faces_.get(m).name}`, column(faces_))}${rest(m)}`)));
-    return [...(blank ? [] : ['']), dim('─'.repeat(Math.min(process.stdout.columns || 80, 120) - 1)), ...team, now, dim(`${id} · /help · /report · /more · /quit`)].map((l) => fit(l));
+    const width = Math.max(1, (process.stdout.columns || 80) - 1);
+    const room = Math.max(1, (process.stdout.rows || 24) - rl.getCursorPos().rows - 2);
+    const footer = [now, dim(`${id} · /usage · /help · /report · /more · /quit`)].slice(0, room > 4 ? 2 : 1);
+    const heading = s.running && room >= footer.length + 2 ? [bold(headline(s, live, faces_, width))] : [];
+    const active = team.slice(0, Math.max(0, room - footer.length - heading.length - 1));
+    const panel = usagePanel(totals, width, room - footer.length - heading.length - active.length);
+    const prefix = [...(blank ? [] : ['']), dim('─'.repeat(Math.min(width, 119)))];
+    const body = [...heading, ...active, ...panel, ...footer];
+    return [...prefix.slice(Math.max(0, prefix.length + body.length - room)), ...body].map((l) => fit(l, width));
   };
   const erase = () => {
     if (!drawn) return;
@@ -334,6 +407,7 @@ export async function attach(id) {
     const last = events.at(-1);
     if (events.length === shown || (tty && last.who !== 'you' && Date.now() - last.at < 300)) return []; // a turn is written line by line: wait for all of it
     const ctx = context(events);
+    if (tty) totals = sessionUsage(events, ctx.members.keys());
     const lines = tidy(tty ? brief(events.slice(shown), ctx) : events.slice(shown).flatMap((e) => render(e, ctx)));
     shown = events.length;
     return lines;
@@ -356,6 +430,7 @@ export async function attach(id) {
       return ['', ...last.says.flatMap((t) => wrap(words(t), '')).map(bold), '', ...text.flatMap((l) => wrap(l.trimStart(), /^\s*/.exec(l)[0])), '', `Saved in ${bold(saveReport(id, stand(id).cwd))}`];
     }
     if (name === 'show') return readNote(id, arg).trimEnd().split('\n').map((l) => `  ${l}`);
+    if (name === 'usage') return usageHistory(read(id), arg);
     if (name === 'log') return readDiary(id).split('\n').slice(-30).map((l) => `  ${l}`);
     if (name === 'insights') return insightsText(id).trimEnd().split('\n').map((l) => `  ${l}`);
     if (name === 'status') return status(id).split('\n').map((l) => `  ${l}`);
@@ -393,7 +468,8 @@ export async function attach(id) {
     const lines = news();
     if (lines.length || entered || !drawn || Object.keys(readLive(id)).length || tick % 10 === 0) draw(lines);
   }, 200);
-  process.stdout.on('resize', () => { erase(); draw(); });
+  const resized = () => { erase(); draw(); };
+  process.stdout.on('resize', resized);
   rl.on('line', async (text) => {
     entered = Math.floor((2 + wide(text)) / (process.stdout.columns || 80)) + 1;
     text = expand(text);
@@ -411,6 +487,7 @@ export async function attach(id) {
   });
   await new Promise((resolve) => { left = resolve; rl.on('close', resolve); rl.on('SIGINT', resolve); });
   clearInterval(timer);
+  process.stdout.off('resize', resized);
   erase();
   rl.close();
   close();

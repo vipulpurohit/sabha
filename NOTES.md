@@ -19,6 +19,10 @@ Not tested yet: pasting in a real Windows or Linux terminal, and the MCP connect
 
 | Version | Problem |
 |---|---|
+| 0.2.5 | Token counts missed most turns and mixed up "new" and cached tokens. Every run now records its reading, partial and missing ones are marked, and the report says how many turns were measured. A live panel shows tokens and runs for the session and each member (`/usage`, `sabha usage`) |
+| 0.2.5 | Members that cannot run commands could not search the project, and a review read whole notes again. They can ask sabha to search (`SEARCH>sabha`), and a review gets the files the turn changed |
+| 0.2.5 | The person could not see what the team was doing. A one-line heading shows the goal, who handed what to whom, and what comes next; errors say what to do |
+| 0.2.5 | Custom agents are checked when they are set up, with clear errors (`plain`, `json` and `jsonl` output). See docs/guide.md |
 | 0.2.4 | Message numbers in brackets came out as `((Codex), (Codex))` on the screen. Brackets that hold only numbers are left out now |
 | 0.2.3 | Time in which the computer slept counted against the 30 minutes of a turn. One night with the lid closed threw out all three members one after the other and cancelled the whole plan |
 | 0.2.3 | A session in which nobody could go on said "✓ Finished" |

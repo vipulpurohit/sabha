@@ -51,6 +51,25 @@ function computer(clis, env = {}) {
 const all = ['claude', 'codex', 'gemini'];
 const verbs = (log, verb) => log.filter((e) => e.verb === verb);
 
+/** Each finished turn got every message since the previous finished turn of its conversation, and none it had already read. */
+function delivered(c) {
+  const log = c.log().map((e, i) => ({ ...e, n: i + 1 }));
+  const calls = c.calls();
+  const numbers = (x) => [...(x.input.split('NEW MESSAGES\n')[1] ?? '').matchAll(/^(\d+) /gm)].map((m) => +m[1]);
+  for (const x of calls) assert.equal(new Set(numbers(x)).size, numbers(x).length, `${x.own} got no message twice in one prompt`);
+  for (const own of new Set(calls.map((x) => x.own))) {
+    let before = 0;                                                            // what the last finished turn had read; cut-off attempts count for nothing
+    for (const t of log.filter((e) => e.verb === 'TURN' && e.thread === own)) {
+      const from = log.findLast((e) => e.n < t.n && e.thread === own && ['TURN', 'LOST'].includes(e.verb))?.at ?? 0;
+      const got = calls.filter((x) => x.own === own && x.at >= from && x.at <= t.at).flatMap(numbers); // one turn may retry a refusal in the same run
+      assert.ok(got.every((n) => n > before), `${own} got nothing again that it read before ${before}`);
+      const owed = log.filter((e) => e.n > before && e.n <= t.seen && e.text && !['RATE', 'TIP', 'ERROR', 'STEP'].includes(e.verb) && !(e.who === t.agent && !!e.apart === !!t.apart));
+      for (const e of owed) assert.ok(got.includes(e.n), `${own} got message ${e.n} (${e.who} ${e.verb}) in the turn that read up to ${t.seen}`);
+      before = t.seen;
+    }
+  }
+}
+
 describe('sabha', { concurrency: 4 }, () => {
   test('a team discusses, votes, waits for approval, works, reviews and scores', async () => {
     const c = computer(all);
@@ -68,6 +87,8 @@ describe('sabha', { concurrency: 4 }, () => {
     const log = c.log();
     assert.ok(fs.existsSync(path.join(c.project, 'out.txt')));
     assert.deepEqual(verbs(log, 'TASK').map((t) => [t.task, t.to, t.after]), [['1', 'claude', undefined], ['2', 'gemini', ['1']]].map(([a, b, d]) => [a, b, d ?? []]));
+    const review = c.calls().find((x) => x.input.includes('REVIEW task #1'));
+    assert.match(review.input, /Observed paths .*\+out\.txt/);
     assert.deepEqual(verbs(log, 'REVIEW').map((r) => [r.by, r.ok]), [['gemini', false], ['gemini', true]]);
     assert.ok(log.findIndex((e) => e.verb === 'DONE' && e.who === 'gemini') > log.findLastIndex((e) => e.verb === 'REVIEW'), '#2 waits for the review of #1');
     assert.ok(verbs(log, 'RATE').every((r) => r.who !== r.to));
@@ -83,6 +104,7 @@ describe('sabha', { concurrency: 4 }, () => {
     assert.match(edits[0].input, /claude IDEA>all claude would start small/, 'the editing one knows what Claude said before');
     assert.ok(reads.some((x) => /claude DONE>all #1 fixed it/.test(x.input)), 'and the reading one hears what was done');
     assert.equal(new Set(c.calls().filter((x) => x.me === 'gemini').map((x) => x.own)).size, 1, 'the others need only one');
+    delivered(c);
 
     const status = await c.run('status', id);
     assert.match(status.out, /#1 claude \[done, review passed\]/);
@@ -121,6 +143,7 @@ describe('sabha', { concurrency: 4 }, () => {
     assert.ok(Date.now() - since < 15_000, 'without waiting for the slow turn to end');
     assert.ok(d.calls().some((x) => x.thread && x.input.includes('your turn was interrupted')), 'in the same conversation');
     await running;
+    delivered(d);
   });
 
   test('an interrupted turn gets its messages again, as its tool may have been stopped before it kept them', async () => {
@@ -128,6 +151,7 @@ describe('sabha', { concurrency: 4 }, () => {
       const c = computer(all);
       const running = c.run(`do the slow job for ${who}`, '--lead', 'codex', '--yes', '--rounds', '0');
       await c.until(() => c.calls().some((x) => x.input.includes('YOUR TASK')), 'the slow task');
+      await c.until(() => fs.existsSync(path.join(c.project, 'before-interrupt.txt')), 'first edit');
       await c.run('say', c.ids()[0], `@${who} use tabs`);
       await c.until(() => c.calls().some((x) => x.input.includes('your turn was interrupted')), 'the turn to go on');
       const again = c.calls().find((x) => x.input.includes('your turn was interrupted'));
@@ -136,6 +160,9 @@ describe('sabha', { concurrency: 4 }, () => {
       assert.equal(again.input.includes('LANGUAGE (Sutra)'), who === 'claude', 'the rules only if the conversation had just begun');
       assert.equal(again.input.includes(`do the slow job for ${who}`), who === 'claude', 'and nothing from finished turns');
       await running;
+      const review = c.calls().find((x) => x.input.includes('REVIEW task #1'));
+      assert.match(review.input, /Observed paths .*\+before-interrupt\.txt/);
+      delivered(c);
     }));
   });
 
@@ -158,7 +185,13 @@ describe('sabha', { concurrency: 4 }, () => {
   test('a member that fails is replaced and the work goes on', async () => {
     const c = computer(all, { FAKE_FAILS: 'claude' });
     const r = await c.run('build me something', '--lead', 'claude', '--yes');
+    const failure = verbs(c.log(), 'LOST').find((e) => e.agent === 'claude');
+    assert.equal(failure.reason, 'provider');
+    assert.equal(failure.unmetered, 'missing');
+    const { out } = await c.run('insights', c.ids()[0]);
+    assert.match(out, /\| claude \| 1 \| .* \| – \| – \| – \| – \| 0\/1 \|/);
     assert.match(r.out, /Claude is out for now: usage limit reached/);
+    assert.match(r.out, /limit to reset/);
     assert.match(r.out, /takes over #1/);
     assert.match(r.out, /all is done/);
   });
@@ -235,6 +268,14 @@ describe('sabha', { concurrency: 4 }, () => {
     const [id] = c.ids();
     await c.until(() => c.log().at(-1).step === 'wait', 'the last scores');
     const { out } = await c.run('insights', id);
+    const usage = await c.run('usage', id, 'gemini');
+    assert.equal(usage.code, 0, usage.err);
+    assert.match(usage.out, /gemini run 1 .*2240 tokens .*2 calls/);
+    assert.doesNotMatch(usage.out, /codex run/);
+    const retry = verbs(c.log(), 'TURN').find((e) => e.agent === 'gemini');
+    assert.equal(retry.attempts, 2);
+    assert.deepEqual(retry.tokens, { in: 200, cached: 2000, out: 40 });
+    assert.match(out, /Metered turns/);
     assert.match(out, /Tokens: gemini reached \d times? for a tool it may not use/);
     assert.match(out, /What the members say[^]*codex: the file list was missing/);
     assert.match(out, /\| Reviews \| 2 \| .* \| \d+ \| 2k \| 40 \|/);

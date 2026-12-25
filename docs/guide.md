@@ -49,6 +49,14 @@ sabha "what you want" --team claude/opus@high,codex@max --lead codex --yes
 
 ## While they work
 
+A one-line heading shows the current goal and who is taking over. For example, `Claude → Gemini · review #2 · Plot sales by month` means Gemini is checking Claude's work. Use `/more` for the full exchange and `/log` for failure details.
+
+Reviewers get a short list of observed paths. `+` marks additions, `~` metadata changes and `-` removals. These hints can include concurrent changes. For home directories, filesystem roots and projects over 500 listed files, Sabha relies on reported creations. The list can be incomplete.
+
+The live panel updates after each run and includes earlier requests when you rejoin. On small screens it shows fewer columns or just the session total. Use `/usage` for exact figures. Input excludes cache. Total tokens include input, cached input and output. A dash means unknown and an asterisk marks incomplete figures or usage shared across runs.
+
+Each completed, failed or interrupted turn counts as one run. Extra calls for a search or retry stay in that run. Durations add up across agents working in parallel.
+
 | Type | What happens |
 |---|---|
 | any text | everybody at work stops, reads it and goes on with it in mind; then the lead adjusts the plan |
@@ -62,6 +70,7 @@ sabha "what you want" --team claude/opus@high,codex@max --lead codex --yes
 | `/show claude-2` | one note of a member in full |
 | `/set lead=gemini` | changes a setting of this task; or just tell the team |
 | `/rate 4`, `/rate 2 #1` | your score for the result, or for one task |
+| `/usage` | totals and run history for this session, or `/usage codex` for one member |
 | `/insights` | what went wrong in the teamwork |
 | `/log` | who did what and when, with every error |
 | `/font +`, `/font -`, `/font 18` | text size in the Mac's Terminal. Elsewhere use the keys of your terminal, usually Ctrl or Cmd with + and - |
@@ -135,6 +144,7 @@ Read it with care: fewer than five tasks prove little, and members know whose wo
 After each request sabha looks through its own log for wasted tokens, waiting and weak results: a task that needed many reviews, a turn lost to an error, a tool that was refused, a question nobody answered, a low score. This costs no tokens, as it is counted and not asked.
 
 ```bash
+sabha usage lotus-16      # exact totals and history, optionally followed by a member name
 sabha insights lotus-16   # this task, with the time and tokens of each member
 sabha insights all        # every task
 ```
@@ -144,18 +154,70 @@ The lead gets the three biggest points before it plans your next request, so tha
 ## Safety in detail
 
 - While they talk, plan and review, members are held to reading: Claude has no tools to write or run, Codex runs in its read-only sandbox, and Gemini's writing and commands are denied. No member gets your MCP servers.
+- `sabha files [subdir]` and `sabha grep <pattern> [subdir]` provide scoped, pure-Node read-only search inside the session's project and notes folders (ignoring `.git`, `node_modules`, binary files, and symlinks that leave the scope). When a member runs them, `SABHA_IN` locks the search to that session.
+- For agents without native search (currently Gemini/`agy`, where `run_command(*)` remains denied until per-CLI rules are verified separately), sabha adds a capped project file list to the first prompt (skipped for the home folder) and handles read-only `SEARCH>sabha files|grep` requests directly in-protocol (up to 4 rounds) without relaxing any CLI write restrictions.
 - Only tasks marked "changes files" may write, one at a time, after your `ok`, and another member reviews each. With `--yes` they start without your `ok`. Claude then works in its `auto` permission mode, Codex and Gemini in their sandboxes.
 - The talk is stored in `~/.sabha`, readable by your user only. Each tool sends what it reads to its own maker, as always.
 
 ## Add another AI
 
-Any command that reads a prompt from its input and prints an answer can take part. In `~/.sabha/config.json`:
+Any command that reads a prompt from its input and prints an answer can take part. Add it under `agents` in `~/.sabha/config.json` (ids must use lowercase letters, digits, `_`, or `-`, and cannot replace `claude`, `codex`, `gemini`, `you`, `all`, `sabha`, or `guest`):
 
 ```json
-{ "agents": { "llama": { "cmd": ["ollama", "run", "llama4"], "mark": "■", "color": 75 } } }
+{
+  "agents": {
+    "llama": { "cmd": ["ollama", "run", "llama4"], "mark": "■", "color": 75 }
+  }
+}
 ```
 
-It gets no tasks that change files unless you add `"edit": true`. sabha cannot hold such a tool to reading, so choose with care.
+For CLIs that emit JSON or line-by-line JSON (JSONL), map the fields and optional token counters so `sabha insights` tracks them cleanly:
+
+```json
+{
+  "agents": {
+    "local-json": {
+      "cmd": ["my-cli", "--format", "json"],
+      "format": "json",
+      "edit": false,
+      "readOnlyArgs": ["--mode", "read-only"],
+      "editArgs": ["--mode", "write"],
+      "modelArgs": ["--model", "{model}"],
+      "levelArgs": ["--effort", "{level}"],
+      "resumeArgs": ["--resume", "{thread}"],
+      "defaults": { "model": "fast", "level": "medium" },
+      "models": ["fast", "smart"],
+      "env": { "MY_API_URL": "http://localhost:8080" },
+      "running": false,
+      "search": false,
+      "extract": {
+        "text": "response.text",
+        "thread": "session.id",
+        "model": "model",
+        "error": "error.message",
+        "denied": "stats.denied",
+        "made": "files.created",
+        "tokens": { "in": "usage.input", "cached": "usage.cached", "out": "usage.output", "inIncludesCached": false }
+      }
+    }
+  }
+}
+```
+
+| Field | Default | Meaning |
+|---|---|---|
+| `cmd` | required | Non-empty array `[binary, ...args]`; the prompt is always sent on stdin |
+| `format` | `"plain"` | `"plain"`, `"json"` (one JSON object), or `"jsonl"` (streamed events) |
+| `edit` | `false` | Strict boolean; `true` lets this agent take `+edit` tasks. sabha cannot enforce read-only mode on arbitrary commands, so enable with care |
+| `readOnlyArgs` / `editArgs` | `[]` | Extra args appended based on whether the task may change files |
+| `modelArgs` / `levelArgs` / `resumeArgs` | `[]` | Appended only when `model`, `level`, or `thread` is set; supports `{model}`, `{level}`, `{cwd}`, `{notes}`, `{thread}`, `{mode}` |
+| `env` | `{}` | Extra string environment variables; cannot override `SABHA_MEMBER`, `SABHA_IN`, or `SABHA_RUNNER` |
+| `defaults` / `models` | none | Optional default `{ model, level }` and model list |
+| `running` | `false` | `true` when token readings are cumulative totals for the conversation |
+| `search` | `false` | `true` if the tool has native file search; otherwise sabha includes a capped file list in its first prompt |
+| `extract` | `{}` | Dot-paths for `json`/`jsonl` (`match` filters `jsonl` events; `textMode`: `"replace"` or `"append"` for streamed fragments; `thread` requires `resumeArgs`; missing/invalid token paths stay unmetered, never `0`) |
+
+Run `sabha team` to verify setup: invalid entries and missing commands are listed with the reason instead of failing silently.
 
 Gemini takes part through Antigravity's `agy`. The npm `gemini` command is supported from its documentation but has not been tried yet.
 

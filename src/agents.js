@@ -1,6 +1,8 @@
 // How to talk to each AI CLI. The prompt always goes in on stdin, so its text never meets a shell.
 // Nothing here says who is good at what: members say that themselves, and scores.js measures it.
 import { spawn, spawnSync, execFile } from 'node:child_process';
+import { add, valid } from './usage.js';
+import { parseSearchRequests, runSearchRequests } from './search.js';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -37,7 +39,7 @@ const claude = {
     if (e.type === 'result') {
       const u = e.usage ?? {};
       return { ...(e.is_error ? { error: e.result ?? e.subtype } : { text: e.result }), denied: e.permission_denials?.length,
-        tokens: [(u.input_tokens ?? 0) + (u.cache_creation_input_tokens ?? 0), u.cache_read_input_tokens, u.output_tokens] };
+        tokens: e.usage && [u.input_tokens + (u.cache_creation_input_tokens ?? 0), u.cache_read_input_tokens ?? 0, u.output_tokens] };
     }
     if (e.tool_use_result?.type === 'create') return { made: [e.tool_use_result.filePath] };
     const use = e.type === 'assistant' && e.message.content.findLast((c) => c.type === 'tool_use');
@@ -58,7 +60,7 @@ const codex = {
     if (e.type === 'thread.started') return { thread: e.thread_id };
     if (e.type === 'turn.failed' || e.type === 'error') return { error: e.error?.message ?? e.message ?? JSON.stringify(e) };
     if (e.type === 'item.completed' && e.item.type === 'agent_message') return { text: e.item.text };
-    if (e.type === 'turn.completed' && e.usage) return { tokens: [e.usage.input_tokens - e.usage.cached_input_tokens, e.usage.cached_input_tokens, e.usage.output_tokens] };
+    if (e.type === 'turn.completed' && e.usage) return { tokens: [e.usage.input_tokens - (e.usage.cached_input_tokens ?? 0), e.usage.cached_input_tokens ?? 0, e.usage.output_tokens] };
     if (e.type === 'item.completed' && e.item.type === 'file_change') return { made: e.item.changes?.filter((c) => c.kind === 'add').map((c) => c.path) };
     if (e.type === 'item.completed' && e.item.type === 'web_search') return { doing: doing('web_search', e.item) }; // only now it says what it looked for
     if (e.type !== 'item.started') return {};
@@ -76,12 +78,13 @@ const codex = {
 };
 
 const READ_ONLY = ['write_file(*)', 'command(*)', 'run_command(*)'];                // its --sandbox alone still lets it write files
+export const antigravityRules = (edit) => ({ permissions: { deny: ['mcp(*)', ...(edit ? [] : READ_ONLY)] } });
 const antigravity = {
-  name: 'Gemini', mark: '▲', color: 141, edit: true, running: true, bins: ['agy'], install: 'https://antigravity.google',
+  name: 'Gemini', mark: '▲', color: 141, edit: true, running: true, noSearch: true, bins: ['agy'], install: 'https://antigravity.google',
   args({ thread, edit, level, model, notes }) {
     const rules = path.join(HOME, `gemini-${edit ? 'edit' : 'read-only'}.json`);
     // It shares the MCP servers of the Gemini app, sabha's own among them, with which a member could approve a plan
-    fs.writeFileSync(rules, JSON.stringify({ permissions: { deny: ['mcp(*)', ...(edit ? [] : READ_ONLY)] } }));
+    fs.writeFileSync(rules, JSON.stringify(antigravityRules(edit)));
     // Its model names end in a level (gemini-helium-high), and it refuses such a name together with another --effort
     const base = model?.replace(new RegExp(`-(${LEVELS.join('|')})$`), '');
     const pick = !model ? (level ? ['--effort', level] : []) : ['--model', level && base !== model ? `${base}-${level === 'max' ? 'xhigh' : level}` : model];
@@ -93,7 +96,7 @@ const antigravity = {
     if (e.event === 'init') return { thread: e.conversation_id };
     if (e.event === 'result') {
       const { status, response, error, denied_actions: denied, usage: u } = e.result;
-      const cost = { denied: denied?.length, tokens: u && [u.input_tokens, u.cache_read_tokens, u.output_tokens] };
+      const cost = { denied: denied?.length, tokens: u && [u.input_tokens, u.cache_read_tokens ?? 0, u.output_tokens] };
       if (status === 'SUCCESS' && response) return { ...cost, text: response };
       return { ...cost, error: error || 'it gave no answer', refused: denied?.map((d) => d.display_name ?? d.action).join(', ') };
     }
@@ -106,40 +109,207 @@ const antigravity = {
 
 // Written from its documentation, not yet tried against a real one: it prints one JSON object at the end, so no live activity.
 const geminiCli = {
-  ...antigravity, bins: ['gemini'], install: 'npm install -g @google/gemini-cli', input: undefined, whole: true,
+  ...antigravity, running: false, noSearch: false, bins: ['gemini'], install: 'npm install -g @google/gemini-cli', input: undefined, whole: true,
   args: ({ thread, edit, model }) => ['--output-format', 'json', '--approval-mode', edit ? 'auto_edit' : 'plan',
     ...(model ? ['--model', model] : []), ...(thread ? ['--resume', thread] : [])],
-  read: (e) => (e.error ? { error: e.error.message ?? JSON.stringify(e.error) } : { text: e.response, thread: e.session_id }),
+  read(e) {
+    const rows = Object.values(e.stats?.models ?? {}).map(({ tokens: t }) =>
+      t && [t.prompt - (t.cached ?? 0), t.cached ?? 0, t.candidates + (t.thoughts ?? 0)]);
+    return { thread: e.session_id, tokens: rows.length && rows.every(valid) ? add(rows) : undefined,
+      denied: e.stats?.tools?.totalDecisions?.reject,
+      ...(e.error ? { error: e.error.message ?? JSON.stringify(e.error) } : { text: e.response }) };
+  },
   models: async () => ['pro', 'flash', 'flash-lite'],
 };
 
-const CLIS = { claude: [claude], codex: [codex], gemini: [antigravity, geminiCli] };
+export const CLIS = { claude: [claude], codex: [codex], gemini: [antigravity, geminiCli] };
 const SPARE = [['■', 75], ['★', 179], ['✚', 168], ['◈', 80], ['▼', 107], ['◉', 209]];
 
+function isExecutable(p) {
+  try {
+    if (!fs.statSync(p).isFile()) return false;
+    if (!WIN) fs.accessSync(p, fs.constants.X_OK);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 function which(bin) {
-  if (path.isAbsolute(bin)) return fs.existsSync(bin) ? bin : null;
+  if (path.isAbsolute(bin)) return isExecutable(bin) ? bin : null;
   const ends = WIN ? (process.env.PATHEXT || '.EXE;.CMD;.BAT').split(';') : [''];
   for (const d of (process.env.PATH ?? '').split(path.delimiter)) {
     for (const end of ends) {
       const p = path.join(d, bin + end);
-      if (d && fs.existsSync(p) && fs.statSync(p).isFile()) return p;
+      if (d && isExecutable(p)) return p;
     }
   }
   return null;
 }
 
-/** Every CLI that can take part: the known ones found on this machine and the user's own from the config. */
-export function available(config) {
+function missingReason(cmd) {
+  if (path.isAbsolute(cmd) && fs.existsSync(cmd)) return `command "${cmd}" is not an executable file`;
+  return `command "${cmd}" was not found`;
+}
+
+const RESERVED_IDS = new Set(['you', 'all', 'sabha', 'guest']);
+const PROTECTED_ENV = new Set(['SABHA_MEMBER', 'SABHA_IN', 'SABHA_RUNNER']);
+const FORMATS = new Set(['plain', 'json', 'jsonl']);
+const isStrings = (v) => Array.isArray(v) && v.every((s) => typeof s === 'string');
+
+function readPath(obj, dot) {
+  if (typeof dot !== 'string' || !dot) return undefined;
+  let cur = obj;
+  for (const part of dot.split('.')) {
+    if (cur == null || typeof cur !== 'object' || !Object.hasOwn(cur, part)) return undefined;
+    cur = cur[part];
+  }
+  return cur;
+}
+
+function fillArgs(list, vars) {
+  return list.map((arg) => arg.replace(/\{(model|level|cwd|notes|thread|mode)\}/g, (_, k) => String(vars[k] ?? '')));
+}
+
+function matchEvent(event, match) {
+  if (!match) return true;
+  return Object.entries(match).every(([k, want]) => readPath(event, k) === want);
+}
+
+function extractTokens(event, spec) {
+  if (!spec) return undefined;
+  const fresh = readPath(event, spec.in);
+  const out = readPath(event, spec.out);
+  const cached = spec.cached ? readPath(event, spec.cached) : 0;
+  if (![fresh, cached, out].every((n) => Number.isSafeInteger(n) && n >= 0)) return undefined;
+  const uncached = spec.inIncludesCached ? fresh - cached : fresh;
+  return uncached >= 0 ? [uncached, cached, out] : undefined;
+}
+
+/** Validate and compile one user-defined agent entry from config.json. Throws with an actionable message if invalid. */
+export function customAgent(id, own) {
+  if (!/^[a-z][\w-]*$/.test(id)) throw new Error(`invalid agent id "${id}" (use lowercase letters, digits, _ or -)`);
+  if (RESERVED_IDS.has(id) || Object.hasOwn(CLIS, id)) throw new Error(`agent id "${id}" is reserved`);
+  if (!own || typeof own !== 'object' || Array.isArray(own)) throw new Error(`agent "${id}" must be an object`);
+  if (!Array.isArray(own.cmd) || !own.cmd.length || !own.cmd.every((s) => typeof s === 'string' && s.length)) throw new Error(`agent "${id}": cmd must be a non-empty array of strings`);
+  if (own.edit !== undefined && typeof own.edit !== 'boolean') throw new Error(`agent "${id}": edit must be a boolean (true or false)`);
+  const format = own.format ?? 'plain';
+  if (!FORMATS.has(format)) throw new Error(`agent "${id}": format must be plain, json or jsonl`);
+  if (own.running !== undefined && typeof own.running !== 'boolean') throw new Error(`agent "${id}": running must be a boolean`);
+  if (own.search !== undefined && typeof own.search !== 'boolean') throw new Error(`agent "${id}": search must be a boolean`);
+  for (const key of ['readOnlyArgs', 'editArgs', 'modelArgs', 'levelArgs', 'resumeArgs']) {
+    if (own[key] !== undefined && !isStrings(own[key])) throw new Error(`agent "${id}": ${key} must be an array of strings`);
+  }
+  if (own.env !== undefined) {
+    if (!own.env || typeof own.env !== 'object' || Array.isArray(own.env)) throw new Error(`agent "${id}": env must be an object of strings`);
+    for (const [k, v] of Object.entries(own.env)) {
+      if (PROTECTED_ENV.has(k)) throw new Error(`agent "${id}": env cannot override ${k}`);
+      if (typeof v !== 'string') throw new Error(`agent "${id}": env.${k} must be a string`);
+    }
+  }
+  if (own.defaults !== undefined) {
+    if (!own.defaults || typeof own.defaults !== 'object' || Array.isArray(own.defaults)) throw new Error(`agent "${id}": defaults must be an object`);
+    if (own.defaults.model !== undefined && typeof own.defaults.model !== 'string') throw new Error(`agent "${id}": defaults.model must be a string`);
+    if (own.defaults.level !== undefined && !LEVELS.includes(own.defaults.level)) throw new Error(`agent "${id}": defaults.level must be one of ${LEVELS.join(', ')}`);
+  }
+  if (own.models !== undefined && !isStrings(own.models)) throw new Error(`agent "${id}": models must be an array of strings`);
+  if (own.extract !== undefined) {
+    if (format === 'plain') throw new Error(`agent "${id}": extract requires format json or jsonl`);
+    if (!own.extract || typeof own.extract !== 'object' || Array.isArray(own.extract)) throw new Error(`agent "${id}": extract must be an object`);
+    for (const key of ['text', 'thread', 'model', 'error', 'denied', 'made']) {
+      if (own.extract[key] !== undefined && typeof own.extract[key] !== 'string') throw new Error(`agent "${id}": extract.${key} must be a string path`);
+    }
+    if (own.extract.textMode !== undefined && !['replace', 'append'].includes(own.extract.textMode)) {
+      throw new Error(`agent "${id}": extract.textMode must be "replace" or "append"`);
+    }
+    if (own.extract.thread !== undefined && !own.resumeArgs?.length) {
+      throw new Error(`agent "${id}": extract.thread requires resumeArgs`);
+    }
+    if (own.extract.match !== undefined && (!own.extract.match || typeof own.extract.match !== 'object' || Array.isArray(own.extract.match))) {
+      throw new Error(`agent "${id}": extract.match must be an object`);
+    }
+    if (own.extract.tokens !== undefined) {
+      const t = own.extract.tokens;
+      if (!t || typeof t !== 'object' || typeof t.in !== 'string' || typeof t.out !== 'string' || (t.cached !== undefined && typeof t.cached !== 'string')) {
+        throw new Error(`agent "${id}": extract.tokens requires string paths "in" and "out" (optional "cached" and boolean "inIncludesCached")`);
+      }
+      if (t.inIncludesCached !== undefined && typeof t.inIncludesCached !== 'boolean') throw new Error(`agent "${id}": extract.tokens.inIncludesCached must be a boolean`);
+    }
+  }
+  const ex = own.extract ?? {};
+  const canResume = Boolean(own.resumeArgs?.length);
+  const textMode = ex.textMode ?? 'replace';
+  const list = own.models ? [...own.models] : [];
+  const defaults = own.defaults ? () => ({ model: own.defaults.model, level: own.defaults.level }) : undefined;
+  return {
+    name: typeof own.name === 'string' && own.name ? own.name : id[0].toUpperCase() + id.slice(1),
+    mark: typeof own.mark === 'string' && own.mark ? own.mark : undefined,
+    color: Number.isInteger(own.color) && own.color >= 0 && own.color <= 255 ? own.color : undefined,
+    cli: id, custom: true, edit: own.edit === true, running: own.running === true, noSearch: own.search !== true, textMode,
+    plain: format === 'plain', whole: format === 'json', env: own.env ? { ...own.env } : undefined,
+    args: ({ thread, edit, level, model, cwd, notes }) => {
+      const vars = { model, level, cwd, notes, thread, mode: edit ? 'edit' : 'read-only' };
+      return [
+        ...fillArgs(own.cmd.slice(1), vars),
+        ...(edit ? fillArgs(own.editArgs ?? [], vars) : fillArgs(own.readOnlyArgs ?? [], vars)),
+        ...(model ? fillArgs(own.modelArgs ?? [], vars) : []),
+        ...(level ? fillArgs(own.levelArgs ?? [], vars) : []),
+        ...(thread ? fillArgs(own.resumeArgs ?? [], vars) : []),
+      ];
+    },
+    read: format === 'plain' ? () => ({}) : (e) => {
+      if (!e || typeof e !== 'object' || !matchEvent(e, ex.match)) return {};
+      const text = readPath(e, ex.text ?? 'text');
+      const thread = readPath(e, ex.thread ?? 'thread');
+      const model = readPath(e, ex.model ?? 'model');
+      const error = readPath(e, ex.error ?? 'error');
+      const denied = readPath(e, ex.denied);
+      const made = readPath(e, ex.made);
+      const tokens = extractTokens(e, ex.tokens);
+      return {
+        ...(typeof text === 'string' ? { text } : {}),
+        ...(canResume && typeof thread === 'string' && thread ? { thread } : {}),
+        ...(typeof model === 'string' && model ? { model } : {}),
+        ...(error ? { error: typeof error === 'string' ? error : error.message ?? JSON.stringify(error) } : {}),
+        ...(Number.isSafeInteger(denied) && denied >= 0 ? { denied } : {}),
+        ...(Array.isArray(made) ? { made: made.filter((f) => typeof f === 'string') } : {}),
+        ...(tokens ? { tokens } : {}),
+      };
+    },
+    ...(defaults ? { defaults } : {}),
+    models: async () => list,
+  };
+}
+
+/** Inspect built-in and configured agents, reporting skipped custom entries with clear reasons. */
+export function inspectAgents(config = { agents: {} }) {
   const found = {};
+  const skipped = [];
   for (const [id, defs] of Object.entries(CLIS)) {
     const hit = defs.flatMap((def) => def.bins.map((b) => [def, which(b)])).find(([, bin]) => bin);
     if (hit) found[id] = { ...hit[0], cli: id, bin: hit[1] };
   }
-  for (const [id, own] of Object.entries(config.agents)) {
-    const bin = own.cmd && which(own.cmd[0]);
-    if (bin) found[id] = { name: id[0].toUpperCase() + id.slice(1), edit: false, ...own, cli: id, bin, plain: true, args: () => own.cmd.slice(1), models: async () => [] };
+  for (const [id, own] of Object.entries(config.agents ?? {})) {
+    let spec;
+    try {
+      spec = customAgent(id, own);
+    } catch (e) {
+      skipped.push({ id, reason: e.message });
+      continue;
+    }
+    const bin = which(own.cmd[0]);
+    if (!bin) {
+      skipped.push({ id, reason: missingReason(own.cmd[0]) });
+      continue;
+    }
+    found[id] = { ...spec, bin };
   }
-  return found;
+  return { found, skipped };
+}
+
+/** Every CLI that can take part: the known ones found on this machine and the user's own from the config. */
+export function available(config) {
+  return inspectAgents(config).found;
 }
 
 export function missing(found) {
@@ -187,28 +357,72 @@ function kill(child) {
   }
 }
 
+const MAX_SEARCH_ROUNDS = 4;
+const MAX_SEARCH_HISTORY = 12_000;
+
+function formatHistory(history) {
+  let out = '';
+  let omitted = false;
+  for (let i = history.length - 1; i >= 0; i--) {
+    const piece = history[i];
+    if (out && piece.length + out.length + 2 > MAX_SEARCH_HISTORY) {
+      omitted = true;
+      break;
+    }
+    const next = out ? `${piece}\n\n${out}` : piece;
+    if (next.length > MAX_SEARCH_HISTORY) {
+      out = next.slice(-MAX_SEARCH_HISTORY);
+      omitted = true;
+      break;
+    }
+    out = next;
+  }
+  return omitted ? `… (earlier search results omitted)\n\n${out}` : out;
+}
+
 /** One turn of one member. Resolves to {text, thread, model}; rejects with a reason the person can read. `spent` adds up what it cost, also when it fails. */
 export async function run(member, prompt, options) {
-  for (let refusals = 0; ; refusals++) {
+  let searches = 0;
+  let original = prompt;
+  const history = [];
+  if (options.spent) options.spent.refusalRetries ??= 0;
+  for (let refusals = 0; ; ) {
     try {
-      return await once(member, prompt, options);
+      const got = await once(member, prompt, options);
+      const reqs = member.noSearch && options.cwd ? parseSearchRequests(got.text) : null;
+      if (!reqs) return got;
+      if (++searches > MAX_SEARCH_ROUNDS) {
+        const seen = history.length ? `${formatHistory(history)}\n\n` : '';
+        prompt = `${got.thread ? '' : `${original}\n\n${seen}`}Search limit reached (${MAX_SEARCH_ROUNDS} rounds). Finish your turn now with the information you already have.`;
+        options = { ...options, thread: got.thread };
+        const final = await once(member, prompt, options);
+        if (parseSearchRequests(final.text)) throw new Error(`kept requesting search after ${MAX_SEARCH_ROUNDS} rounds`);
+        return final;
+      }
+      const results = runSearchRequests(reqs, options.cwd, options.notes);
+      history.push(results);
+      const tail = 'Now continue your turn using those results, or send another SEARCH>sabha line if needed.';
+      prompt = got.thread ? `${results}\n\n${tail}` : `${original}\n\n${formatHistory(history)}\n\n${tail}`;
+      options = { ...options, thread: got.thread };
     } catch (e) {
       // Gemini ends its turn without a word when it reaches for a tool it may not use
       if (!e.refused || !e.thread || refusals === 3) throw e;
+      refusals++;
+      if (options.spent) options.spent.refusalRetries = refusals;
       prompt = `${e.refused} was refused: it is not allowed in this turn. Go on without it, and finish your turn as asked, starting with your lines.`;
       options = { ...options, thread: e.thread };
     }
   }
 }
 
-function once(member, prompt, { thread, edit = false, cwd, notes, session, onDoing = () => {}, spent = { tokens: [0, 0, 0], denied: 0, made: [] }, signal, limit = 30 * 60_000 }) {
+function once(member, prompt, { thread, edit = false, cwd, notes, session, onDoing = () => {}, spent = { readings: [], denied: 0, made: [] }, signal, limit = 30 * 60_000 }) {
   return new Promise((resolve, reject) => {
-    const args = member.args({ thread, edit, level: member.level, model: member.model, notes });
+    const args = member.args({ thread, edit, level: member.level, model: member.model, cwd, notes });
     // npm installs a .cmd file on Windows, which only a shell can start
     const shell = WIN && /\.(cmd|bat)$/i.test(member.bin);
     const quote = (a) => (/[^\w.:/\\@=,-]/.test(a) || !a ? `"${a.replace(/"/g, '""')}"` : a);
     const child = spawn(shell ? `"${member.bin}"` : member.bin, shell ? args.map(quote) : args, {
-      cwd, shell, detached: !WIN, windowsHide: true, env: { ...process.env, SABHA_MEMBER: member.id, SABHA_IN: session, SABHA_RUNNER: undefined },
+      cwd, shell, detached: !WIN, windowsHide: true, env: { ...process.env, ...member.env, SABHA_MEMBER: member.id, SABHA_IN: session, SABHA_RUNNER: undefined },
     });
     const got = { thread, model: member.model };
     let raw = '', errors = '', rest = '', stopped = '';
@@ -227,10 +441,14 @@ function once(member, prompt, { thread, edit = false, cwd, notes, session, onDoi
       }
       const news = member.read(event);
       if (news.doing) onDoing(news.doing);
-      news.tokens?.forEach((n, i) => { spent.tokens[i] = (member.running ? 0 : spent.tokens[i]) + (n || 0); }); // running: it gives the total of the conversation so far
+      if (news.tokens) got.reading = news.tokens;
       spent.denied += news.denied ?? 0;
       spent.made.push(...(news.made ?? []));
-      for (const key of ['text', 'thread', 'model', 'error', 'refused']) if (news[key]) got[key] = news[key];
+      for (const key of ['text', 'thread', 'model', 'error', 'refused']) {
+        if (!news[key]) continue;
+        if (key === 'text' && member.textMode === 'append') got.text = (got.text ?? '') + news.text;
+        else got[key] = news[key];
+      }
     };
     child.stdout.setEncoding('utf8').on('data', (d) => {
       raw = (raw + d).slice(-1_000_000);
@@ -242,17 +460,27 @@ function once(member, prompt, { thread, edit = false, cwd, notes, session, onDoi
     child.stderr.setEncoding('utf8').on('data', (d) => { errors = (errors + d).slice(-2000); });
     child.stdin.on('error', () => {});                                       // it left before reading everything; its exit code tells why
     child.stdin.end(member.input ? member.input(prompt) : prompt);
-    child.on('error', (e) => finish(e.message));
-    child.on('close', (code) => {
+    let finished = false;
+    child.on('error', (e) => finish(e.message, 'spawn'));
+    child.on('close', (code, exitSignal) => {
+      if (finished) return;
       if (member.plain) got.text = raw.trim();
       else if (member.whole) take(raw.slice(Math.max(raw.indexOf('{'), 0)));
       else if (rest) take(rest);
-      finish(stopped || (got.text ? '' : got.error || errors.trim().split('\n').slice(-2).join(' ') || `gave no answer (exit code ${code})`));
+      if (stopped) return finish(stopped, stopped === 'stopped' ? 'stopped' : 'timeout');
+      if (code === 0 && got.text) return finish();
+      const fallback = exitSignal ? `terminated by ${exitSignal}` : code ? `exit code ${code}` : 'gave no answer';
+      const reason = got.refused ? 'refused' : got.error ? 'provider' : code !== 0 ? 'exit' : 'empty';
+      finish(got.error || errors.trim().split('\n').slice(-2).join(' ') || fallback, reason);
     });
-    function finish(problem) {
+    function finish(problem, reason) {
+      if (finished) return;
+      finished = true;
+      spent.readings.push(got.reading);
+      delete got.reading;
       clearInterval(timer);
       signal?.removeEventListener('abort', onAbort);
-      if (problem) reject(Object.assign(new Error(short(problem, 300)), { thread: got.thread, refused: !stopped && got.refused }));
+      if (problem) reject(Object.assign(new Error(short(problem, 300)), { reason, thread: got.thread, refused: !stopped && got.refused }));
       else resolve(got);
     }
   });

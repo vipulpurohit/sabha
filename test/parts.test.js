@@ -65,9 +65,9 @@ test('insights are measured, and only where something went wrong', () => {
     { verb: 'TASK', task: '3', to: 'a' }, { verb: 'DROP', task: '3', text: 'never begun' }, { verb: 'DROP', task: '2', text: 'not begun either' }, { verb: 'DROP', task: '1', text: 'not needed' },
     { verb: 'STEP', step: 'plan', goal: true }, { verb: 'TURN', agent: 'a', thread: 't', tokens: { in: 9e4, cached: 0, out: 1 } }, { verb: 'TURN', agent: 'a', thread: 't', tokens: { in: 5, cached: 9e4, out: 1 } }].map((e, i) => ({ ...e, n: i + 1 }));
   assert.deepEqual(insights(request(log, 1)).problems.map((p) => p.slice(0, 44)), ['Tokens: #1 went through 2 reviews, which foun', 'Result: #2 by b was rated 2.0 of 5: too thin',
-    'Tokens: reviews and fixes took 96% of all ne', 'Sync: 1 turn had to start again because of a', 'Sync: a failed 1 time: limit reached', 'Sync: b never got to answer a: really?', 'Tokens: #1 was dropped after 2 turns: not needed'].map((p) => p.slice(0, 44)));
-  assert.deepEqual(insights(request(log)).problems, [], 'the first turn has nothing in the cache yet');
-  assert.match(insights([...log, { verb: 'TURN', agent: 'a', thread: 't', tokens: { in: 5e4, cached: 6e3, out: 1 }, n: 99 }]).problems.join(), /a read its whole conversation anew in 1 turn \(50k\)/);
+    'Tokens: reviews and fixes took 96% of measur', 'Sync: 1 turn had to start again because of a', 'Sync: a failed 1 time: limit reached', 'Sync: b never got to answer a: really?', 'Tokens: #1 was dropped after 2 turns: not needed'].map((p) => p.slice(0, 44)));
+  assert.match(insights(request(log)).problems.join(), /90k combined/);
+  assert.match(insights([...log, { verb: 'TURN', agent: 'a', thread: 't', tokens: { in: 5e4, cached: 6e3, out: 1 }, n: 99 }]).problems.join(), /a used over 20k uncached input tokens in 2 turns \(140k combined\)/);
   assert.deepEqual(request(log.slice(0, 5), 1), [], 'there is no request before the first');
 });
 
@@ -84,7 +84,7 @@ test('the person sees one line for each turn, and the whole of a changed plan', 
   assert.match(text, /^ {2}1 A +the main thing \(\+1 more\)\n/);
   assert.match(text, /not wanted[^]*Plan by 1 A\n +#1 +2 B +the old one\n +#3 +1 A +changes files: the new one\n/);
   assert.equal(text.match(/not wanted/g).length, 1, 'a dropped task is not in the new plan');
-  assert.match(text, /2 B +checked #1: 2 points to fix\n\n You › → B: ok now\n {7}continue\n\n+ You › approved the plan\n$/, 'the words of the person stand apart, right beside their name');
+  assert.match(text, /2 B +→ A · checked #1: 2 points to fix · x\n\n You › → B: ok now\n {7}continue\n\n+ You › approved the plan\n$/, 'the words of the person stand apart, right beside their name');
 });
 
 test('time in which the computer sleeps does not count against a member', async () => {
@@ -92,5 +92,5 @@ test('time in which the computer sleeps does not count against a member', async 
   const asleep = turn(300, 1000);
   Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 1500);         // nothing runs in here, as in a sleep
   assert.match((await asleep).text, /ready/);
-  await assert.rejects(turn(20_000, 100), /took longer/, 'awake it does count');
+  await assert.rejects(turn(20_000, 100), { reason: 'timeout', message: /took longer/ }, 'awake it does count');
 });

@@ -3,10 +3,13 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import pkg from '../package.json' with { type: 'json' };
+import { baseline, usage } from './usage.js';
 import { available, run, team } from './agents.js';
 import { insights, insightsText, request, saveReport } from './report.js';
 import { exactNames, KINDS, kindOf, mine, record, results, shared, table } from './scores.js';
 import { config, diary, dir, HOME, lock, post, read, unlock, writeLive, writeNote } from './store.js';
+import { snapshot, changeSummary, reviewStep } from './review.js';
+import { fileSummary } from './search.js';
 import { definition, GRAMMAR, parse, write } from './sutra.js';
 
 const WAVES = 6;                    // how often the lead may hand out more work for one request
@@ -64,7 +67,7 @@ export function fold(events) {
       if (e.verb === 'STUCK') Object.assign(t, { status: 'stuck', result: e.text });
       if (e.verb === 'DROP') t.status = 'dropped';
       if (e.verb === 'MOVE') t.to = e.to;
-      if (e.verb === 'REVIEW') t.passed = e.ok;
+      if (e.verb === 'REVIEW') Object.assign(t, { passed: e.ok, checkedBy: e.by });
     }
     // what a member asks of a colleague while it answers the person: nobody has a turn to do it, so the lead must give it out
     if (s.aside && s.aside === e.who && ['ASK', 'IDEA'].includes(e.verb) && !['all', 'you', e.who].includes(e.to)) s.asked = { n: e.n, who: e.who, to: e.to };
@@ -90,6 +93,7 @@ const describe = (m, tab, names) => `- ${m.id}: ${m.name}, model ${m.model ?? 'i
 
 function intro(s, me, members, tab, names, notes) {
   const wishes = setting(s, 'wishes');
+  const files = me.noSearch ? fileSummary(s.cwd, notes) : '';
   return `You are ${me.id}, a member of sabha: a team of AI tools that works for one person (YOU in the log).
 You were brought together because each of you is strong where another is weak. Your worth here is what the others would miss, so
 be candid, and agree only when you mean it. No role is fixed: who does what is decided in this session, by fit and by results.
@@ -100,7 +104,7 @@ ${[...members.values()].map((m) => describe(m, tab, names)).join('\n')}
 While you talk, plan and review, your tools only read. Whoever gets a task marked +edit has the tools to write files and run commands
 during that task${me.edit ? ', you too: never decline or pass on such work because you cannot write right now' : ''}.
 ${wishes ? `The person's wishes for how you work: ${wishes}\n` : ''}Project folder: ${s.cwd}
-Notes folder: ${notes} (see:name is the file name.md in it)
+Notes folder: ${notes} (see:name is the file name.md in it)${files ? `\n${files}` : ''}${me.noSearch ? `\nTo search without shell access, reply with only these lines (sabha runs them read-only and returns results):\n  SEARCH>sabha files [subdir] [--glob pat]\n  SEARCH>sabha grep <pattern> [subdir] [--glob pat] [--literal] [-i]` : ''}
 
 ${GRAMMAR}`;
 }
@@ -139,12 +143,6 @@ const taskStep = (t) => `YOUR TASK #${t.id}: ${t.text}
 ${t.edit ? 'You may change files in the project folder. Change only what the task needs, and test it.' : 'Do not change files.'}
 When it is finished: DONE>all #${t.id} the result and how you checked it. If you cannot: STUCK>all #${t.id} why.
 Put what the others need in full (findings, sources, text) after a line with ---.`;
-
-const reviewStep = (t, author, round) => `REVIEW task #${t.id}, done by ${author}: ${t.text}
-Look at the real files or the note, not at the description. Try to break it. You cannot write files; if a check needs that, say so.
-${round > 1 ? 'Check that your points are settled. Bring up something new only if it makes the result wrong.' : 'Name every defect now, the worst first: the limit of 5 lines does not hold here, and what you keep for later costs a whole round.'}
-OK>all #${t.id} what you checked, if it is right. Otherwise one line for each real defect: FIX>${author} #${t.id} path:line what is wrong
-and when it goes wrong. No matters of taste.`;
 
 const fixStep = (t, judge) => `The review by ${judge} wants fixes on your task #${t.id}. Fix what is right and test it. Where the review is wrong, say NO>${judge} with the
 proof. Then DONE>all #${t.id} what changed.`;
@@ -245,7 +243,9 @@ async function session(id, signal, ears) {
   }
 
   /** The lines it said, or null when it could not answer. */
-  async function speak(member, stepText, { edit = false, allowed = TALK, fallback = 'IDEA', shape = (l) => l, about, task }) {
+  async function speak(member, stepText, { edit = false, allowed = TALK, fallback = 'IDEA', shape = (l) => l, about, task, stage }) {
+    const before = edit && snapshot(fold(read(id)).cwd);
+    const reported = new Set();
     let carry;                                                              // set while a turn is taken up again
     for (;;) {
       if (signal.aborted || out.has(member.id)) return null;
@@ -265,25 +265,26 @@ async function session(id, signal, ears) {
       turns.set(member.id, { upto: events.at(-1).n, interrupt: () => own.abort() });
       const now = (doing) => {
         if (live[member.id]?.doing === doing) return;
-        live[member.id] = { since, doing, task };
+        live[member.id] = { since, doing, task, stage };
         writeLive(id, live);
         diary(id, member.id, `${task ? `#${task} ` : ''}${doing}`);
       };
       now(carry?.thread ? 'reads your message' : 'thinks');
-      const spent = { tokens: [0, 0, 0], denied: 0, made: [] };
-      const cost = () => {
-        const total = member.running && spent.tokens.some(Boolean) ? [...spent.tokens] : undefined;
-        const before = total && known ? events.findLast((e) => e.thread === thread && e.total)?.total ?? total : [0, 0, 0]; // unknown in a conversation from before 0.2.1: then this turn is not measured
-        const [fresh, cached, out] = spent.tokens.map((n, i) => Math.max(0, n - before[i]));
+      const spent = { readings: [], denied: 0, made: [] };
+      const cost = (actual) => {
+        const previous = member.running && baseline(events, member.id, actual);
+        const measured = usage(spent.readings, member.running, previous);
         const made = [...new Set(spent.made.map((f) => created(s.cwd, f, since)).filter(Boolean))];
-        return { ms: Date.now() - since, ...(task ? { task } : {}), ...(total ? { total } : {}), ...(fresh + out ? { tokens: { in: fresh, cached, out } } : {}), ...(spent.denied ? { refused: spent.denied } : {}), ...(made.length ? { made } : {}) };
+        for (const file of made) reported.add(file);
+        const changes = edit && changeSummary(before, before && snapshot(s.cwd), reported);
+        return { ...(changes ? { changes } : {}), ms: Date.now() - since, ...(task ? { task } : {}), ...measured, ...(spent.refusalRetries !== undefined ? { refusalRetries: spent.refusalRetries } : {}), ...(spent.denied ? { refused: spent.denied } : {}), ...(made.length ? { made } : {}) };
       };
       try {
         const got = await run(member, prompt, { thread, edit, cwd: s.cwd, notes: dir(id, 'notes'), session: id, signal: AbortSignal.any([signal, own.signal]),
           onDoing: now, spent });
         const reply = parse(got.text, allowed, fallback);
         const lines = shape(reply.lines);
-        post(id, { who: 'sabha', verb: 'TURN', agent: member.id, thread: got.thread, seen: events.at(-1).n, cli: member.cli, asked: member.model, model: got.model, level: member.level, ...(about ? { aside: true } : {}), ...(apart ? { apart } : {}), ...cost() });
+        post(id, { who: 'sabha', verb: 'TURN', agent: member.id, thread: got.thread, seen: events.at(-1).n, cli: member.cli, asked: member.model, model: got.model, level: member.level, ...(about ? { aside: true } : {}), ...(apart ? { apart } : {}), ...cost(got.thread) });
         if (reply.detail && lines.length) {
           const see = `${member.id}-${(s.turns[member.id] ?? 0) + 1}`;
           writeNote(id, see, reply.detail);
@@ -294,7 +295,7 @@ async function session(id, signal, ears) {
         return lines;
       } catch (e) {
         diary(id, member.id, signal.aborted ? 'stopped by you' : own.signal.aborted ? 'interrupted by your message' : `ERROR after ${Math.round((Date.now() - since) / 1000)} s: ${e.message}`);
-        post(id, { who: 'sabha', verb: 'LOST', agent: member.id, thread: e.thread, why: signal.aborted ? 'stopped' : own.signal.aborted ? 'interrupted' : 'error', error: e.message, ...cost() });
+        post(id, { who: 'sabha', verb: 'LOST', agent: member.id, thread: e.thread, why: signal.aborted ? 'stopped' : own.signal.aborted ? 'interrupted' : 'error', error: e.message, reason: e.reason ?? 'error', cli: member.cli, ...cost(e.thread) });
         if (signal.aborted) return null;
         if (own.signal.aborted) {
           carry = { thread: e.thread };
@@ -305,7 +306,7 @@ async function session(id, signal, ears) {
           continue;
         }
         out.add(member.id);
-        tell('OUT', `${member.name} is out for now: ${e.message}`, { agent: member.id });
+        tell('OUT', `${member.name} is out for now: ${e.message}`, { agent: member.id, reason: e.reason, custom: member.custom });
         return null;
       } finally {
         turns.delete(member.id);
@@ -386,19 +387,20 @@ task at once. Change no files in this turn.`, { fallback: 'ANS', about: message 
           t = { ...t, to: next.id };
           who = next;
         }
-        lines = await turn(who, taskStep(t), { edit: t.edit, allowed: ['DONE', 'STUCK', 'FACT', 'ASK', 'DEF'], fallback: 'DONE', shape: report(t), task: t.id });
+        lines = await turn(who, taskStep(t), { stage: 'work', edit: t.edit, allowed: ['DONE', 'STUCK', 'FACT', 'ASK', 'DEF'], fallback: 'DONE', shape: report(t), task: t.id });
       }
       if (!lines || lines.some((l) => l.verb === 'STUCK') || !(t.edit || t.review)) return;
       for (let round = 1; round <= REVIEWS; round++) {
         const others = fit().filter((m) => m.id !== who.id);
         const judge = others.find((m) => m.id === t.review) ?? best(others);
-        const verdict = judge && await turn(judge, reviewStep(t, who.id, round), { allowed: ['OK', 'FIX', 'FACT', 'DEF'], fallback: 'FACT', task: t.id,
+        const last = read(id).findLast((e) => e.verb === 'TURN' && e.task === t.id && e.agent === who.id);
+        const verdict = judge && await turn(judge, reviewStep(t, who.id, round, last?.changes), { stage: 'review', allowed: ['OK', 'FIX', 'FACT', 'DEF'], fallback: 'FACT', task: t.id,
           shape: (ls) => ls.map((l) => (['OK', 'FIX'].includes(l.verb) ? { ...l, task: t.id } : l)) });
         const found = verdict?.filter((l) => l.verb === 'FIX').length;
         if (!verdict || (!found && !verdict.some((l) => l.verb === 'OK'))) return;
         post(id, { who: 'sabha', verb: 'REVIEW', task: t.id, by: judge.id, ok: !found, found });
         if (!found || round === REVIEWS) return;
-        if (!await turn(who, fixStep(t, judge.id), { edit: t.edit, allowed: ['DONE', 'STUCK', 'NO', 'FACT', 'DEF'], fallback: 'DONE', shape: report(t), task: t.id })) return;
+        if (!await turn(who, fixStep(t, judge.id), { stage: 'fix', edit: t.edit, allowed: ['DONE', 'STUCK', 'NO', 'FACT', 'DEF'], fallback: 'DONE', shape: report(t), task: t.id })) return;
       }
     } finally {
       release();
