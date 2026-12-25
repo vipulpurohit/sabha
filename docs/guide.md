@@ -3,6 +3,7 @@
 Everything beyond the [README](../README.md). `lotus-16` stands for the name of your own task.
 
 - [Choose your team](#choose-your-team)
+- [How they decide](#how-they-decide)
 - [While they work](#while-they-work)
 - [The report](#the-report)
 - [One task, one session](#one-task-one-session)
@@ -39,13 +40,24 @@ sabha "what you want" --team claude/opus@high,codex@max --lead codex --yes
 |---|---|
 | `--team claude/opus@high,codex` | members, each with model and effort if you like: `low`, `medium`, `high`, `xhigh`, `max` |
 | `--lead codex` | who leads; `vote` lets them choose |
-| `--rounds 2` | how often they question each other |
+| `--rounds 2` | how long they discuss; `0` is quick and goes straight to a plan |
 | `--talk` | only discuss, change no files |
 | `--yes` | start without asking you to approve the plan |
 
 `sabha set lead=codex` keeps one of them for every time: `team`, `lead`, `rounds`, `talk`, `auto`, `score`, and `wishes` for how the team should work.
 
 **To make it cheaper:** fewer members, lower effort, `--rounds 0`, and `sabha set score=no`. Each step is one turn for each member, from the limits of your own plans.
+
+## How they decide
+
+1. **Research and propose.** Each member looks things up on its own and proposes the best result it can imagine.
+2. **For and against.** They weigh each other's proposals. Whoever finds a problem looks for a way to solve it first.
+3. **Vote.** With three members or more, more than half of the votes choose the direction. Without a majority, or with two members, the lead decides and says why.
+4. **Plan.** The lead writes down the decisions and gives out the work. What must feel like one piece is made by one member.
+5. **Check the plan.** The others look for what is missing before anything is made.
+6. **Make and look again.** After the work the lead asks whether each decision still holds. A decision that changes is shown with what it replaced.
+
+Small jobs skip 2, 3 and 5. If you left something open, the team uses a believable sample and tells you what is made up. The final decisions are in the result, in the report and in `sabha status`.
 
 ## While they work
 
@@ -147,6 +159,7 @@ After each request sabha looks through its own log for wasted tokens, waiting an
 sabha usage lotus-16      # exact totals and history, optionally followed by a member name
 sabha insights lotus-16   # this task, with the time and tokens of each member
 sabha insights all        # every task
+sabha metrics lotus-16    # the last request in numbers, as JSON; "all" gives one line for each task
 ```
 
 The lead gets the three biggest points before it plans your next request, so that they do not happen again.

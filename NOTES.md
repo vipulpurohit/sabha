@@ -19,6 +19,11 @@ Not tested yet: pasting in a real Windows or Linux terminal, and the MCP connect
 
 | Version | Problem |
 |---|---|
+| 0.3.0 | The team divided the work after 75 seconds of talk and then hardly spoke. Nobody looked anything up, only the lead decided, and one page had three makers. Now they research and propose, weigh, vote, and check the plan before work; one piece has one maker |
+| 0.3.0 | Good ideas were only ever removed, because sabha asked for faults. A member that objects now looks for a way to make it work first |
+| 0.3.0 | A page was finished with `[Dealer name]` on it. What the person left open gets a believable sample, and the result says so |
+| 0.3.0 | Nobody could see what was decided in the end, or whether it still held. Decisions are kept in a short list that can change, with what they replaced |
+| 0.3.0 | Too little was measured to compare teams: `sabha metrics` gives time and tokens for thinking, making, checking and rework, lookups, decisions and scores |
 | 0.2.7 | Limits sat on a line of their own and only Claude's weekly limit showed. Limit, Weekly, Reset and Status are now columns of the usage table. Antigravity's come from `agy usage --json` (no model turn), Codex's from the newest real reading in its session files; members with no source show "no data" |
 | 0.2.7 | A Codex window at 100% showed "ok" next to a full red bar. A full window now counts as limited until its reset |
 | 0.2.6 | The usage panel did not show how close a member was to its limit. It now has coloured Limit (5-hour) and Weekly bars, the next reset and a status (ok, limited until a time, unknown). Codex reports these in its rollout file, Claude in its rate-limit events; others show "unknown" |

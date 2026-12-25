@@ -19,7 +19,7 @@ check each other and bring you the result.
 
 ## Why a team?
 
-- **They think before they build.** Each AI thinks on its own first. Then they question each other.
+- **They think before they build.** Each AI researches and proposes on its own. Then they weigh the proposals, vote on a direction and check the plan.
 - **You decide.** They show you a plan, and your files stay as they are until you type `ok`.
 - **Nobody checks their own work.** Every change is reviewed by another AI.
 - **No fixed boss.** You say who takes part, who leads and how hard they think. Or you let them vote.
@@ -48,7 +48,7 @@ sabha "a one-page website for my tea stall"
 ```
 
 1. **Choose the team** in your own words, such as `codex leads, claude on high, no gemini`. Or press Enter and they decide.
-2. **Read the plan.** Type `ok` to start it, or say what should change.
+2. **Read the plan** and what was decided. Type `ok` to start it, or say what should change.
 3. **Get the result**, and a report in your project folder.
 
 <div align="center">
