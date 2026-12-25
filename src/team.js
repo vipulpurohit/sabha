@@ -277,7 +277,7 @@ async function session(id, signal, ears) {
         const made = [...new Set(spent.made.map((f) => created(s.cwd, f, since)).filter(Boolean))];
         for (const file of made) reported.add(file);
         const changes = edit && changeSummary(before, before && snapshot(s.cwd), reported);
-        return { ...(changes ? { changes } : {}), ms: Date.now() - since, ...(task ? { task } : {}), ...measured, ...(spent.refusalRetries !== undefined ? { refusalRetries: spent.refusalRetries } : {}), ...(spent.denied ? { refused: spent.denied } : {}), ...(made.length ? { made } : {}) };
+        return { ...(changes ? { changes } : {}), ...(spent.limits ? { limits: spent.limits } : {}), ms: Date.now() - since, ...(task ? { task } : {}), ...measured, ...(spent.refusalRetries !== undefined ? { refusalRetries: spent.refusalRetries } : {}), ...(spent.denied ? { refused: spent.denied } : {}), ...(made.length ? { made } : {}) };
       };
       try {
         const got = await run(member, prompt, { thread, edit, cwd: s.cwd, notes: dir(id, 'notes'), session: id, signal: AbortSignal.any([signal, own.signal]),

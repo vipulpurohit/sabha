@@ -190,7 +190,7 @@ describe('sabha', { concurrency: 4 }, () => {
     assert.equal(failure.unmetered, 'missing');
     const { out } = await c.run('insights', c.ids()[0]);
     assert.match(out, /\| claude \| 1 \| .* \| – \| – \| – \| – \| 0\/1 \|/);
-    assert.match(r.out, /Claude is out for now: usage limit reached/);
+    assert.match(r.out, /Claude: Usage limit reached\./);
     assert.match(r.out, /limit to reset/);
     assert.match(r.out, /takes over #1/);
     assert.match(r.out, /all is done/);

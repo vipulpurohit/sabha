@@ -19,6 +19,8 @@ Not tested yet: pasting in a real Windows or Linux terminal, and the MCP connect
 
 | Version | Problem |
 |---|---|
+| 0.2.6 | The usage panel did not show how close a member was to its limit. It now has coloured Limit (5-hour) and Weekly bars, the next reset and a status (ok, limited until a time, unknown). Codex reports these in its rollout file, Claude in its rate-limit events; others show "unknown" |
+| 0.2.6 | A member out of its limit filled the screen with the tool's long sales text. It now says "Codex: Usage limit reached. Next reset at 16:54." |
 | 0.2.5 | Token counts missed most turns and mixed up "new" and cached tokens. Every run now records its reading, partial and missing ones are marked, and the report says how many turns were measured. A live panel shows tokens and runs for the session and each member (`/usage`, `sabha usage`) |
 | 0.2.5 | Members that cannot run commands could not search the project, and a review read whole notes again. They can ask sabha to search (`SEARCH>sabha`), and a review gets the files the turn changed |
 | 0.2.5 | The person could not see what the team was doing. A one-line heading shows the goal, who handed what to whom, and what comes next; errors say what to do |

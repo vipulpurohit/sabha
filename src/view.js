@@ -4,7 +4,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import readline from 'node:readline';
 import { close, expand, open } from './input.js';
-import { sessionUsage, usageHistory } from './usage.js';
+import { formatReset, parseLimitError, sessionUsage, usageHistory } from './usage.js';
 import { insightsText, reportName, results, saveReport } from './report.js';
 import { config, post, read, readDiary, readLive, readNote } from './store.js';
 import { clock, faces, phase, rate, say, stand, start, status, STEPS, stop } from './session.js';
@@ -114,6 +114,14 @@ function recipient(e, events) {
   return e.re?.map((n) => events[n - 1]?.who).find((w) => w && w !== e.who && w !== 'sabha');
 }
 
+/** Shorten noisy usage/quota limit errors to a single line with the reset time when present. */
+export function shortOut(text, who) {
+  const hit = parseLimitError(text);
+  if (!hit) return text;
+  const reset = hit.until ? (hit.until.startsWith('in ') ? ` Next reset ${hit.until}.` : ` Next reset at ${hit.until}.`) : '';
+  return who ? `${who}: Usage limit reached.${reset}` : `Usage limit reached.${reset}`;
+}
+
 export function recovery(e) {
   if (e.reason === 'timeout' || /\b(?:timed out|ETIMEDOUT)\b/i.test(e.text)) return 'Split the task into smaller steps and retry the unfinished part.';
   if (e.reason === 'spawn') return 'Check the command and permissions with sabha team.';
@@ -219,7 +227,10 @@ export function render(e, ctx) {
   if (e.verb === 'TIP') return [];
   if (e.verb === 'RATE') return e.person ? mine(`rated ${e.task ? `#${e.task}` : 'the work'} ${e.score} of 5`) : [];
   if (e.verb === 'SET') return e.start ? [] : e.person ? mine(`set ${e.key} = ${e.value}`) : wrap(`${e.key} = ${e.value}`, '    ', `${face(e.who, members)} ${dim('sets')} `);
-  if (e.verb === 'OUT') return wrap(`${e.text}  ${recovery(e)}`, '  ', ink(179)('! '));
+  if (e.verb === 'OUT') {
+    const who = /^(.*?) is out for now/.exec(e.text)?.[1];
+    return wrap(`${shortOut(e.text, who)}  ${recovery(e)}`, '  ', ink(179)('! '));
+  }
   if (e.who === 'sabha') return e.text ? wrap(e.text, '  ', e.verb === 'LEAD' ? bold('★ ') : e.verb === 'SCORES' ? dim('scores  ') : ink(179)('! ')) : [];
   const who = face(e.who, members);
   const note = e.see ? dim(` [${e.see}]`) : '';
@@ -312,23 +323,72 @@ const HELP_MORE = `
 `;
 
 const compact = new Intl.NumberFormat('en', { notation: 'compact', maximumFractionDigits: 1 });
+const DANGER = 203;
+
+/** Threshold colour for quota bars: green below 70%, yellow below 90%, red at or above 90%. */
+export function limitColor(percent) {
+  if (percent >= 90) return DANGER;
+  if (percent >= 70) return ALERT;
+  return GOOD;
+}
+
+/** Render a compact coloured progress bar for a verified percentage, or `–` when unknown. */
+export function progressBar(percent, barWidth = 6) {
+  if (typeof percent !== 'number' || !Number.isFinite(percent)) return dim('–');
+  const clamped = Math.max(0, Math.min(100, Math.round(percent)));
+  const filled = Math.round((clamped / 100) * barWidth);
+  const bar = '█'.repeat(filled) + '░'.repeat(barWidth - filled);
+  return ink(limitColor(clamped))(`${bar} ${String(clamped).padStart(3)}%`);
+}
+
+function statusText(lim) {
+  if (!lim || lim.status === 'unknown') return dim('unknown');
+  if (lim.status === 'limited') return ink(DANGER)(lim.until ? `limited until ${lim.until}` : 'limited');
+  if (lim.status === 'warning') return ink(ALERT)('warning');
+  return ink(GOOD)('ok');
+}
+
+function formatTable(rows, counts, width, styleRow) {
+  const widths = rows[0].map((_, i) => Math.max(...rows.map((r) => wide(r[i]))));
+  const count = counts.find((n) => widths.slice(0, n).reduce((a, b) => a + b, 0) + (n - 1) * 2 <= width);
+  if (!count) return null;
+  return rows.map((r, i) => {
+    const line = r.slice(0, count).map((v, j) => {
+      const gap = Math.max(0, widths[j] - wide(v));
+      return j ? ' '.repeat(gap) + v : v + ' '.repeat(gap);
+    }).join('  ');
+    return styleRow(line, i);
+  });
+}
 
 // Keep the total visible even when the input line or a short terminal crowds out the table.
-export function usagePanel({ all, members }, width, height) {
+export function usagePanel({ all, members, limits = new Map() }, width, height) {
   if (height < 1 || width < 1) return [];
   const tokens = (r, key) => !r.runs ? '0' : !r.measured ? '–' : compact.format(r[key]) + (r.complete < r.runs ? '*' : '');
   const time = (r) => !r.runs ? '0s' : !r.timed ? '–' : (r.ms < 60000 ? (r.ms / 1000).toFixed(1) + 's' : Math.floor(r.ms / 60000) + 'm' + String(Math.floor(r.ms / 1000) % 60).padStart(2, '0')) + (r.timed < r.runs ? '*' : '');
-  const summary = () => [fit(bold(`${all.runs} runs · ${tokens(all, 'total')} tokens · agent time ${time(all)} · /usage`), width)];
+  const limited = [...limits].filter(([, l]) => l.status === 'limited').map(([id, l]) => `${id} limited${l.until ? ` until ${l.until}` : ''}`);
+  const summary = () => [fit(bold(`${all.runs} runs · ${tokens(all, 'total')} tokens · agent time ${time(all)} · /usage`) + (limited.length ? ` · ${ink(DANGER)(limited.join(', '))}` : ''), width)];
   if (height < members.size + 2 || width < 27) return summary();
-  const row = ([name, r]) => [fit(name, Math.min(20, Math.floor(width / 3))), String(r.runs), tokens(r, 'total'), time(r), tokens(r, 'input'), tokens(r, 'cached'), tokens(r, 'output')];
+  const nameCap = Math.min(20, Math.floor(width / 3));
+  const row = ([name, r]) => [fit(name, nameCap), String(r.runs), tokens(r, 'total'), time(r), tokens(r, 'input'), tokens(r, 'cached'), tokens(r, 'output')];
   const rows = [['/usage', 'Runs', 'Tokens', 'Agent time', 'In', 'Cached', 'Out'], row(['Total', all]), ...[...members].map(row)];
-  const widths = rows[0].map((_, i) => Math.max(...rows.map((r) => wide(r[i]))));
-  const count = [7, 4, 3].find((n) => widths.slice(0, n).reduce((a, b) => a + b, 0) + (n - 1) * 2 <= width);
-  if (!count) return summary();
-  return rows.map((r, i) => {
-    const line = r.slice(0, count).map((v, j) => j ? v.padStart(widths[j]) : v.padEnd(widths[j])).join('  ');
-    return i === 0 ? dim(line) : i === 1 ? bold(line) : line;
-  });
+  const usageLines = formatTable(rows, [7, 4, 3], width, (line, i) => (i === 0 ? dim(ink(YOU)(line)) : i === 1 ? bold(ink(YOU)(line)) : line));
+  if (!usageLines) return summary();
+
+  const left = height - usageLines.length;
+  const memberIds = [...members.keys()];
+  if (left < memberIds.length + 1) return usageLines;
+  const barWidth = width >= 80 ? 8 : 6;
+  const limitRows = [
+    ['Limits', 'Limit', 'Weekly', 'Reset', 'Status'],
+    ...memberIds.map((id) => {
+      const lim = limits.get(id);
+      const reset = lim?.resetAt ? formatReset(lim.resetAt) : dim('–');
+      return [fit(id, nameCap), progressBar(lim?.primary?.percent, barWidth), progressBar(lim?.secondary?.percent, barWidth), reset, statusText(lim)];
+    }),
+  ];
+  const limitLines = formatTable(limitRows, [5, 4, 3, 2], width, (line, i) => (i === 0 ? dim(ink(YOU)(line)) : line));
+  return limitLines ? [...usageLines, ...limitLines] : usageLines;
 }
 
 /** Shows a session and lets the person speak. Without a terminal it prints until the session needs somebody. */
@@ -348,7 +408,7 @@ export async function attach(id) {
     const rest = (m) => {
       const next = tasks.find((t) => t.to === m && t.status === 'todo');
       const before = next?.after.filter((a) => s.tasks.get(a)?.status === 'todo').map((a) => `#${a}`);
-      if (s.out[m]) return s.out[m].replace(/^.*? is out for now/, 'out');
+      if (s.out[m]) return shortOut(s.out[m]).replace(/^.*? is out for now/, 'out');
       if (next) return before.length ? `after ${before.join(', ')} → #${next.id} ${next.text}` : `next: #${next.id} ${next.text}`;
       return s.spoke[m] > s.stepAt ? 'ready' : 'nothing to do';
     };

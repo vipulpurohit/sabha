@@ -27,6 +27,127 @@ function doing(tool, input = {}) {
   return `uses ${tool}`;
 }
 
+const toMs = (n) => (typeof n === 'number' && Number.isFinite(n) && n > 0 ? (n < 1e12 ? n * 1000 : n) : undefined);
+const toPct = (n) => (typeof n === 'number' && Number.isFinite(n) && n >= 0 ? (n > 0 && n <= 1 ? n * 100 : n <= 100 ? n : 100) : undefined);
+
+const codexRolloutCache = new Map();
+
+function findRolloutInDir(dir, suffix) {
+  let match = null;
+  let entries;
+  try {
+    entries = fs.readdirSync(dir, { withFileTypes: true });
+  } catch {
+    return null;
+  }
+  for (const entry of entries) {
+    if (entry.isSymbolicLink() || !entry.isFile() || !entry.name.endsWith(suffix)) continue;
+    const full = path.join(dir, entry.name);
+    try {
+      const mtimeMs = fs.statSync(full).mtimeMs;
+      if (!match || mtimeMs > match.mtimeMs) match = { full, mtimeMs };
+    } catch { /* vanished */ }
+  }
+  return match;
+}
+
+/** Read the newest Codex rate_limits record from the thread rollout file, or return undefined. */
+export function readCodexLimits(thread, codexHome = process.env.CODEX_HOME || path.join(os.homedir(), '.codex'), now = Date.now()) {
+  if (!thread || !/^[\w-]+$/.test(thread)) return undefined;
+  const sessionsDir = path.join(codexHome, 'sessions');
+  if (!fs.existsSync(sessionsDir)) return undefined;
+  const suffix = `-${thread}.jsonl`;
+  let matchPath = codexRolloutCache.get(thread);
+  if (matchPath && (!matchPath.startsWith(sessionsDir + path.sep) || !fs.existsSync(matchPath))) {
+    codexRolloutCache.delete(thread);
+    matchPath = undefined;
+  }
+  if (!matchPath) {
+    // Check today, yesterday, and UTC-adjacent date folders first to avoid scanning months of history.
+    let best = null;
+    for (const offsetDays of [0, -1, 1]) {
+      const d = new Date(now + offsetDays * 86_400_000);
+      for (const [y, m, day] of [
+        [d.getFullYear(), d.getMonth() + 1, d.getDate()],
+        [d.getUTCFullYear(), d.getUTCMonth() + 1, d.getUTCDate()],
+      ]) {
+        const dayDir = path.join(sessionsDir, String(y), String(m).padStart(2, '0'), String(day).padStart(2, '0'));
+        const hit = findRolloutInDir(dayDir, suffix);
+        if (hit && (!best || hit.mtimeMs > best.mtimeMs)) best = hit;
+      }
+      if (best) break;
+    }
+    if (!best) {
+      const visit = (dir, depth) => {
+        if (depth > 4) return;
+        let entries;
+        try {
+          entries = fs.readdirSync(dir, { withFileTypes: true });
+        } catch {
+          return;
+        }
+        for (const entry of entries) {
+          if (entry.isSymbolicLink()) continue;
+          const full = path.join(dir, entry.name);
+          if (entry.isDirectory()) visit(full, depth + 1);
+          else if (entry.isFile() && entry.name.endsWith(suffix)) {
+            try {
+              const mtimeMs = fs.statSync(full).mtimeMs;
+              if (!best || mtimeMs > best.mtimeMs) best = { full, mtimeMs };
+            } catch { /* vanished */ }
+          }
+        }
+      };
+      visit(sessionsDir, 0);
+    }
+    if (!best) return undefined;
+    matchPath = best.full;
+    codexRolloutCache.set(thread, matchPath);
+  }
+  let text;
+  try {
+    const size = fs.statSync(matchPath).size;
+    const readSize = Math.min(size, 512 * 1024);
+    const fd = fs.openSync(matchPath, 'r');
+    try {
+      const buf = Buffer.alloc(readSize);
+      fs.readSync(fd, buf, 0, readSize, size - readSize);
+      text = buf.toString('utf8');
+    } finally {
+      fs.closeSync(fd);
+    }
+  } catch {
+    return undefined;
+  }
+  const lines = text.split('\n');
+  for (let i = lines.length - 1; i >= 0; i--) {
+    if (!lines[i].includes('"rate_limits"')) continue;
+    let obj;
+    try {
+      obj = JSON.parse(lines[i]);
+    } catch {
+      continue;
+    }
+    const rl = obj?.rate_limits ?? obj?.payload?.rate_limits;
+    if (!rl || typeof rl !== 'object') continue;
+    const pPct = toPct(rl.primary?.used_percent);
+    const sPct = toPct(rl.secondary?.used_percent);
+    const pReset = toMs(rl.primary?.resets_at);
+    const sReset = toMs(rl.secondary?.resets_at);
+    const reached = typeof rl.rate_limit_reached_type === 'string' && rl.rate_limit_reached_type ? rl.rate_limit_reached_type : undefined;
+    const limited = rl.rate_limit_reached_type != null;
+    if (pPct === undefined && sPct === undefined && !pReset && !sReset && !limited) continue;
+    return {
+      ...(pPct !== undefined ? { primary: { percent: pPct, ...(pReset ? { resetAt: pReset } : {}) } } : {}),
+      ...(sPct !== undefined ? { secondary: { percent: sPct, ...(sReset ? { resetAt: sReset } : {}) } } : {}),
+      ...(pReset ? { resetAt: pReset } : sReset ? { resetAt: sReset } : {}),
+      ...(reached ? { reached } : {}),
+      status: limited ? 'limited' : 'ok',
+    };
+  }
+  return undefined;
+}
+
 const claude = {
   name: 'Claude', mark: '◆', color: 173, edit: true, bins: ['claude'], install: 'https://claude.com/claude-code',
   apart: true,                                                               // for editing it gets more tools, and its cache holds only for the same tools: editing has a conversation of its own
@@ -36,6 +157,22 @@ const claude = {
     ...(level ? ['--effort', level] : []), ...(model ? ['--model', model] : []), ...(thread ? ['--resume', thread] : [])],
   read(e) {
     if (e.type === 'system' && e.subtype === 'init') return { thread: e.session_id, model: e.model };
+    if (e.type === 'rate_limit_event' && e.rate_limit_info && typeof e.rate_limit_info === 'object') {
+      const info = e.rate_limit_info;
+      const pct = toPct(info.utilization);
+      const resetAt = toMs(info.resetsAt);
+      const t = info.rateLimitType;
+      const kind = t === 'five_hour' ? 'primary' : typeof t === 'string' && t.startsWith('seven_day') ? 'secondary' : undefined;
+      const status = info.status === 'rejected' ? 'limited' : info.status === 'allowed_warning' ? 'warning' : info.status === 'allowed' ? 'ok' : undefined;
+      if (!kind && !status) return {};
+      return {
+        limits: {
+          ...(kind && pct !== undefined ? { [kind]: { percent: pct, ...(resetAt ? { resetAt } : {}) } } : {}),
+          ...(kind && resetAt ? { resetAt } : !kind && status === 'limited' && resetAt ? { resetAt } : {}),
+          ...(status ? { status } : {}),
+        },
+      };
+    }
     if (e.type === 'result') {
       const u = e.usage ?? {};
       return { ...(e.is_error ? { error: e.result ?? e.subtype } : { text: e.result }), denied: e.permission_denials?.length,
@@ -75,6 +212,7 @@ const codex = {
     return { model: get('model'), level: get('model_reasoning_effort') };
   },
   models: async (bin) => JSON.parse(await output(bin, ['debug', 'models'])).models.filter((m) => m.visibility === 'list').map((m) => m.slug),
+  readLimits: (thread) => readCodexLimits(thread),
 };
 
 const READ_ONLY = ['write_file(*)', 'command(*)', 'run_command(*)'];                // its --sandbox alone still lets it write files
@@ -442,6 +580,7 @@ function once(member, prompt, { thread, edit = false, cwd, notes, session, onDoi
       const news = member.read(event);
       if (news.doing) onDoing(news.doing);
       if (news.tokens) got.reading = news.tokens;
+      if (news.limits) got.limits = { ...got.limits, ...news.limits };
       spent.denied += news.denied ?? 0;
       spent.made.push(...(news.made ?? []));
       for (const key of ['text', 'thread', 'model', 'error', 'refused']) {
@@ -478,6 +617,8 @@ function once(member, prompt, { thread, edit = false, cwd, notes, session, onDoi
       finished = true;
       spent.readings.push(got.reading);
       delete got.reading;
+      const limits = got.limits ?? (member.readLimits && got.thread ? member.readLimits(got.thread) : undefined);
+      if (limits) spent.limits = { ...spent.limits, ...limits };
       clearInterval(timer);
       signal?.removeEventListener('abort', onAbort);
       if (problem) reject(Object.assign(new Error(short(problem, 300)), { reason, thread: got.thread, refused: !stopped && got.refused }));

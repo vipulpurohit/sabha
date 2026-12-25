@@ -39,8 +39,126 @@ export function usage(readings, running, previous) {
   return { ...meta, tokens: { in: fresh, cached, out } };
 }
 
+const toMs = (n) => (typeof n === 'number' && Number.isFinite(n) && n > 0 ? (n < 1e12 ? n * 1000 : n) : undefined);
+
+/** Format a Unix timestamp (seconds or ms) compactly as HH:MM (or MM-DD HH:MM if >24h away). */
+export function formatReset(resetAt, now = Date.now()) {
+  const ms = toMs(resetAt);
+  if (!ms) return '';
+  const d = new Date(ms);
+  const hhmm = `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`;
+  if (Math.abs(ms - now) < 86_400_000) return hhmm;
+  return `${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')} ${hhmm}`;
+}
+
+/** Parse a rate/usage limit error message into { limited: true, until? } or null. */
+export function parseLimitError(text) {
+  if (!text || !/usage limit|quota|rate limit/i.test(text)) return null;
+  const clock = /(?:try again|resets?)\s+at\s+(\d{1,2}):(\d{2})(?:\s*(am|pm))?\b/i.exec(text);
+  if (clock) {
+    let h = Number(clock[1]);
+    const m = clock[2];
+    const ap = clock[3]?.toLowerCase();
+    if (ap === 'pm' && h < 12) h += 12;
+    else if (ap === 'am' && h === 12) h = 0;
+    if (h >= 0 && h <= 23 && Number(m) <= 59) {
+      return { limited: true, until: `${String(h).padStart(2, '0')}:${m}` };
+    }
+  }
+  const rel = /(?:try again|resets?)\s+in\s+([0-9]+\s*(?:d|day|days|h|hr|hrs|hour|hours|m|min|mins|minute|minutes)(?:\s+[0-9]+\s*(?:h|hr|hrs|hour|hours|m|min|mins|minute|minutes))?)/i.exec(text);
+  if (rel) return { limited: true, until: `in ${rel[1].replace(/\s+/g, ' ').trim()}` };
+  return { limited: true };
+}
+
+function clockToMs(hhmm, baseAt) {
+  const m = /^(\d{2}):(\d{2})$/.exec(hhmm ?? '');
+  if (!m || !Number.isFinite(baseAt)) return undefined;
+  const d = new Date(baseAt);
+  d.setHours(Number(m[1]), Number(m[2]), 0, 0);
+  if (d.getTime() <= baseAt) d.setDate(d.getDate() + 1);
+  return d.getTime();
+}
+
+function limitedResetAt(lim) {
+  const reached = typeof lim.reached === 'string' ? lim.reached.toLowerCase() : '';
+  const pReset = toMs(lim.primary?.resetAt);
+  const sReset = toMs(lim.secondary?.resetAt);
+  if (/secondary|week|seven_day/.test(reached) && sReset) return sReset;
+  if (/primary|five_hour/.test(reached) && pReset) return pReset;
+  if ((lim.secondary?.percent ?? 0) >= 100 && sReset) return sReset;
+  if ((lim.primary?.percent ?? 0) >= 100 && pReset) return pReset;
+  return pReset ?? toMs(lim.resetAt) ?? sReset;
+}
+
+/** Derive per-agent rate/limit snapshots and status ('ok' | 'limited' | 'warning' | 'unknown') from log events. */
+export function agentLimits(events, agents = [], now = Date.now()) {
+  const map = new Map([...agents].map((id) => [id, { status: 'unknown' }]));
+  for (const e of events) {
+    if (e.verb !== 'TURN' && e.verb !== 'LOST') continue;
+    if (!map.has(e.agent)) map.set(e.agent, { status: 'unknown' });
+    const entry = map.get(e.agent);
+    if (e.limits && typeof e.limits === 'object') {
+      if (e.limits.primary) entry.primary = e.limits.primary;
+      if (e.limits.secondary) entry.secondary = e.limits.secondary;
+      const isLimited = e.limits.status === 'limited';
+      const nextReset = isLimited
+        ? limitedResetAt(e.limits)
+        : (toMs(e.limits.primary?.resetAt) ?? toMs(e.limits.resetAt) ?? toMs(e.limits.secondary?.resetAt));
+      if (nextReset) entry.resetAt = nextReset;
+      if (isLimited) {
+        entry.status = 'limited';
+        entry.limitedUntilMs = nextReset;
+        entry.until = nextReset ? formatReset(nextReset, e.at ?? now) : entry.until;
+      } else if (e.limits.status === 'warning') {
+        entry.status = 'warning';
+        delete entry.until;
+        delete entry.limitedUntilMs;
+      } else if (e.verb === 'TURN') {
+        entry.status = 'ok';
+        delete entry.until;
+        delete entry.limitedUntilMs;
+      }
+    }
+    if (e.verb === 'LOST') {
+      const hit = parseLimitError(e.error);
+      if (hit) {
+        entry.status = 'limited';
+        if (hit.until) {
+          entry.until = hit.until;
+          const ms = clockToMs(hit.until, e.at);
+          if (ms) entry.limitedUntilMs = ms;
+        }
+      }
+    } else if (e.verb === 'TURN' && entry.status === 'limited' && e.limits?.status !== 'limited') {
+      entry.status = 'ok';
+      delete entry.until;
+      delete entry.limitedUntilMs;
+    }
+  }
+  // Clear windows and limited statuses once their reset timestamp has passed.
+  for (const entry of map.values()) {
+    if (entry.primary?.resetAt && toMs(entry.primary.resetAt) <= now) delete entry.primary;
+    if (entry.secondary?.resetAt && toMs(entry.secondary.resetAt) <= now) delete entry.secondary;
+    if (entry.limitedUntilMs && entry.limitedUntilMs <= now) {
+      entry.status = 'unknown';
+      delete entry.until;
+      delete entry.limitedUntilMs;
+    } else if (entry.status === 'limited' && entry.resetAt && entry.resetAt <= now && !entry.limitedUntilMs) {
+      entry.status = 'unknown';
+      delete entry.until;
+    }
+    const activeResets = [toMs(entry.primary?.resetAt), toMs(entry.secondary?.resetAt)].filter((t) => t && t > now);
+    if (entry.resetAt && entry.resetAt <= now) {
+      if (activeResets.length) entry.resetAt = Math.min(...activeResets);
+      else delete entry.resetAt;
+    }
+    delete entry.limitedUntilMs;
+  }
+  return map;
+}
+
 // One run ends with TURN or LOST. The per-thread total is only a baseline, never a run cost.
-export function sessionUsage(events, agents = []) {
+export function sessionUsage(events, agents = [], now = Date.now()) {
   const empty = () => ({ runs: 0, measured: 0, complete: 0, timed: 0, ms: 0, input: 0, cached: 0, output: 0, total: 0 });
   const all = empty();
   const members = new Map([...agents].map((id) => [id, empty()]));
@@ -65,20 +183,25 @@ export function sessionUsage(events, agents = []) {
     }
     runs.push({ event: e, number: all.runs, memberRun: member.runs, measured, timed });
   }
-  return { all, members, runs };
+  return { all, members, runs, limits: agentLimits(events, agents, now) };
 }
 
 const duration = (ms) => ms < 1000 ? `${ms}ms` : `${Number((ms / 1000).toFixed(3))}s`;
 const mark = (known, count) => known < count ? '*' : '';
 
 export function usageHistory(events, agent) {
-  const { all, members, runs } = sessionUsage(events);
+  const { all, members, runs, limits } = sessionUsage(events);
   if (!runs.length) return ['No runs recorded yet.'];
   if (agent && !members.has(agent)) return [`No runs recorded for ${agent}.`];
   const summary = (name, row) => {
     const values = row.measured ? `${row.total}${mark(row.complete, row.runs)} tokens (${row.input} in, ${row.cached} cached, ${row.output} out)` : 'tokens unknown';
     const time = row.timed ? duration(row.ms) + mark(row.timed, row.runs) : '–';
-    return `${name}  ${row.runs} run${row.runs === 1 ? "" : "s"} · ${values} · ${time} · ${row.complete}/${row.runs} metered`;
+    const lim = limits.get(name);
+    const limParts = lim && (lim.primary || lim.secondary || lim.status !== 'unknown')
+      ? [lim.primary && `limit ${Math.round(lim.primary.percent)}%`, lim.secondary && `weekly ${Math.round(lim.secondary.percent)}%`,
+        lim.resetAt && `reset ${formatReset(lim.resetAt)}`, lim.status === 'limited' ? `limited${lim.until ? ` until ${lim.until}` : ''}` : lim.status !== 'unknown' && lim.status].filter(Boolean).join(', ')
+      : '';
+    return `${name}  ${row.runs} run${row.runs === 1 ? "" : "s"} · ${values} · ${time} · ${row.complete}/${row.runs} metered${limParts ? ` · ${limParts}` : ''}`;
   };
   const lines = [summary('Session', all)];
   for (const [id, row] of members) if (!agent || id === agent) lines.push(summary(id, row));
