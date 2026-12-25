@@ -19,6 +19,9 @@ Not tested yet: pasting in a real Windows or Linux terminal, and the MCP connect
 
 | Version | Problem |
 |---|---|
+| 0.2.3 | Time in which the computer slept counted against the 30 minutes of a turn. One night with the lid closed threw out all three members one after the other and cancelled the whole plan |
+| 0.2.3 | A session in which nobody could go on said "✓ Finished" |
+| 0.2.3 | Nothing marked where the person's words ended and the team's began, and there was a wide gap after "You". Now a blue band over the whole width, the text right beside the name |
 | 0.2.2 | A message of the person just after a turn began made Gemini lose what it was about to read: stopped after 3 s it remembers nothing of that turn (Claude and Codex do). In a real session it stood still until a review was sent again. Now all of it is sent again |
 | 0.2.1 | Each task that changed files made Claude read its whole conversation twice. It has a second conversation for editing now: the same six calls took 39k new tokens instead of 221k. Codex and Gemini never had this |
 | 0.2.1 | A lead that could only read while planning thought that it could never write. It gave its own work to others, and once did none of it. Found by the members' tips in `sabha insights` |

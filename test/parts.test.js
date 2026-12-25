@@ -1,12 +1,11 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { parseMember, team } from '../src/agents.js';
+import { available, parseMember, run, team } from '../src/agents.js';
 import { expand, take } from '../src/input.js';
 import { insights, request } from '../src/report.js';
-import { brief } from '../src/view.js';
 import { rows, score, table } from '../src/scores.js';
 import { parse, write } from '../src/sutra.js';
-import { font } from '../src/view.js';
+import { brief, font } from '../src/view.js';
 
 test('Sutra is read as models really write it', () => {
   const { lines, detail } = parse('Sure!\n```\n1. **ASK>codex** ^12 is it safe?\nTASK>claude #2 +edit kind:code review:codex after:1,#3 build it\n```\n---\nmore\n---\nand more');
@@ -78,11 +77,20 @@ test('the person sees one line for each turn, and the whole of a changed plan', 
     { who: 'sabha', verb: 'TURN', agent: 'a' }, { who: 'a', verb: 'TASK', to: 'b', task: '1', text: 'the old one' }, { who: 'a', verb: 'TASK', to: 'b', task: '2', text: 'not wanted' },
     { who: 'sabha', verb: 'TURN', agent: 'a' }, { who: 'a', verb: 'DROP', to: 'all', task: '2', text: 'no' }, { who: 'a', verb: 'TASK', to: 'a', task: '3', edit: true, text: 'the new one' },
     { who: 'sabha', verb: 'TURN', agent: 'b' }, { who: 'b', verb: 'FIX', to: 'a', task: '1', text: 'x' }, { who: 'b', verb: 'FIX', to: 'a', task: '1', text: 'y' },
+    { who: 'you', person: true, verb: 'MSG', to: 'b', text: 'ok now\n\ncontinue' }, { who: 'you', person: true, verb: 'APPROVE' },
   ].map((e, i) => ({ ...e, n: i + 1 }));
   const members = new Map([['a', { id: 'a', name: 'A', mark: '1', color: 1 }], ['b', { id: 'b', name: 'B', mark: '2', color: 2 }]]);
   const text = brief(log, { id: 'x', members, events: log, defs: {}, cwd: '.' }).join('\n');
   assert.match(text, /^ {2}1 A +the main thing \(\+1 more\)\n/);
-  assert.match(text, /not wanted[^]*Plan\n +#1 +2 B +the old one\n +#3 +1 A +changes files: the new one\n/);
+  assert.match(text, /not wanted[^]*Plan by 1 A\n +#1 +2 B +the old one\n +#3 +1 A +changes files: the new one\n/);
   assert.equal(text.match(/not wanted/g).length, 1, 'a dropped task is not in the new plan');
-  assert.match(text, /2 B +checked #1: 2 points to fix$/);
+  assert.match(text, /2 B +checked #1: 2 points to fix\n\n You › → B: ok now\n {7}continue\n\n+ You › approved the plan\n$/, 'the words of the person stand apart, right beside their name');
+});
+
+test('time in which the computer sleeps does not count against a member', async () => {
+  const turn = (ms, limit) => run(team('slow', available({ agents: { slow: { cmd: [process.execPath, '-e', `setTimeout(() => console.log("DONE>all ready"), ${ms})`] } } })).get('slow'), 'x', { cwd: '.', notes: '.', session: 'x', limit });
+  const asleep = turn(300, 1000);
+  Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 1500);         // nothing runs in here, as in a sleep
+  assert.match((await asleep).text, /ready/);
+  await assert.rejects(turn(20_000, 100), /took longer/, 'awake it does count');
 });

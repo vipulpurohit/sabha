@@ -6,18 +6,23 @@ lead, divide the work, build it, review each other's work and report to you. You
 result; everything else is one command away. You speak up whenever you like.
 
 ```
+ You › a tiny rupees.js that writes amounts in the Indian way, with tests        (a blue band over the whole width)
+
 Discussion
-  ● Codex     → Claude: Round decimal text using the third digit, then split it (+2 more)
+  ● Codex   → Claude: Round decimal text using the third digit, then split it (+2 more)
 ★ Codex leads: 2 of 3 votes
 
-Plan
-  #1  ◆ Claude    changes files: Create a tiny rupees.js and rupees.test.js.
+Plan by ● Codex
+  #1  ◆ Claude  changes files: Create a tiny rupees.js and rupees.test.js.
+
+ You › approved the plan
 
 Work
-  ◆ Claude    ✓ #1 Wrote both files, 9 tests pass
-  ● Codex     checked #1: 1 point to fix
+  ◆ Claude  ✓ #1 Wrote both files, 9 tests pass
+  ● Codex   checked #1: 1 point to fix
+
 ────────────────────────────────────────────────────────────────────────────
-⠹ ◆ Claude   0:12  #1 edits rupees.js
+⠹ ◆ Claude  0:12  #1 edits rupees.js
 Working, 0 of 1 tasks done. You need not do anything; type to join in.
 › @claude write the README in Hindi first
 ```

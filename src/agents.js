@@ -213,7 +213,8 @@ function once(member, prompt, { thread, edit = false, cwd, notes, session, onDoi
     const got = { thread, model: member.model };
     let raw = '', errors = '', rest = '', stopped = '';
     const stop = (why) => { stopped ||= why; kill(child); };
-    const timer = setTimeout(() => stop(`took longer than ${limit / 60_000} minutes`), limit);
+    let left = 180;                                                          // counted in ticks, as a clock would go on while the computer sleeps
+    const timer = setInterval(() => { if (!--left) stop(`took longer than ${limit / 60_000} minutes`); }, limit / 180);
     const onAbort = () => stop('stopped');
     signal?.addEventListener('abort', onAbort);
     if (signal?.aborted) onAbort();
@@ -249,7 +250,7 @@ function once(member, prompt, { thread, edit = false, cwd, notes, session, onDoi
       finish(stopped || (got.text ? '' : got.error || errors.trim().split('\n').slice(-2).join(' ') || `gave no answer (exit code ${code})`));
     });
     function finish(problem) {
-      clearTimeout(timer);
+      clearInterval(timer);
       signal?.removeEventListener('abort', onAbort);
       if (problem) reject(Object.assign(new Error(short(problem, 300)), { thread: got.thread, refused: !stopped && got.refused }));
       else resolve(got);

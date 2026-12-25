@@ -1,13 +1,26 @@
 {
   "name": "sabha",
-  "version": "0.2.2",
+  "version": "0.2.3",
   "description": "One prompt, a whole team: Claude, Codex, Gemini and other AI CLIs discuss, divide the work, build it and review each other.",
   "type": "module",
-  "bin": { "sabha": "bin/sabha.js" },
-  "files": ["bin", "src", "scores"],
-  "engines": { "node": ">=22" },
-  "scripts": { "test": "node --test \"test/*.test.js\"" },
-  "repository": { "type": "git", "url": "git+https://github.com/vipulpurohit/sabha.git" },
+  "bin": {
+    "sabha": "bin/sabha.js"
+  },
+  "files": [
+    "bin",
+    "src",
+    "scores"
+  ],
+  "engines": {
+    "node": ">=22"
+  },
+  "scripts": {
+    "test": "node --test \"test/*.test.js\""
+  },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/vipulpurohit/sabha.git"
+  },
   "private": true,
   "license": "UNLICENSED"
 }
