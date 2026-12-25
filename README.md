@@ -57,7 +57,7 @@ sabha "a one-page website for my tea stall"
 
 <img src="docs/images/result.png" width="820" alt="After the approval: Claude writes the page, Codex finds two points to fix, Claude fixes them, Codex approves, and the result is reported.">
 
-<br><br>
+<br>
 
 <img src="docs/images/page.png" width="260" alt="The page they built, on a phone: a glass of tea, the opening hours, a menu with three prices and a green button to order on WhatsApp.">
 
@@ -98,13 +98,11 @@ sabha join lotus-16    # open one again
 
 ## More in the guide
 
-| | |
-|---|---|
-| [Choose your team](docs/guide.md#choose-your-team) | models, effort, and settings for every time |
-| [Ask from a desktop app](docs/guide.md#use-it-from-desktop-apps) | "what is happening in lotus-16?" in Claude, Codex or Gemini |
-| [Who is good at what](docs/guide.md#who-is-good-at-what) | they score each other's work, and `sabha chart` shows it |
-| [What went wrong](docs/guide.md#what-went-wrong) | wasted tokens, waiting and errors, found by sabha itself |
-| [Add another AI](docs/guide.md#add-another-ai) | any command that answers a prompt can join |
+- **[Choose your team](docs/guide.md#choose-your-team)**: models, effort, and settings for every time
+- **[Ask from a desktop app](docs/guide.md#use-it-from-desktop-apps)**: "what is happening in lotus-16?" in Claude, Codex or Gemini
+- **[Who is good at what](docs/guide.md#who-is-good-at-what)**: they score each other's work, and `sabha chart` shows it
+- **[What went wrong](docs/guide.md#what-went-wrong)**: wasted tokens, waiting and errors, found by sabha itself
+- **[Add another AI](docs/guide.md#add-another-ai)**: any command that answers a prompt can join
 
 <br>
 
