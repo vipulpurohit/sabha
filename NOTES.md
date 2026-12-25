@@ -12,6 +12,10 @@ Problems found while using sabha for real work, most important first. `sabha ins
 | 4 | **The files under Releases are still 0.1.1.** | Publish a new release after the next round of fixes. |
 | 5 | **Files made by a shell command are not known as the team's,** so `sabha move` leaves them behind. Only files made with the tools' own editing are recorded. | Compare the folder before and after a turn, if this happens in real use. |
 | 6 | **A member does not know the numbers of its own messages,** so it cannot tell what a colleague means by `^13` when 13 is its own. Found by a tip in `sabha insights`. | Tell it the numbers of its lines in its next turn. |
+| 7 | **Nobody looks at the finished work.** Chrome crashes in the sandbox of Codex and Gemini, so they judged a page by its code. | Find out before the work who can see the result, and let that member check it. |
+| 8 | **One page still got two makers,** although the lead is told to give one piece to one member. | Collecting the material belongs to the task of the maker. |
+| 9 | **Every idea goes in.** The page of the second benchmark was crowded. | Let the plan check also ask what to leave out. |
+| 10 | **A team costs about nine times the tokens of Claude alone,** without a better result (benchmark, 25 December 2026). | Fix 7 to 9, then measure again. |
 
 Not tested yet: pasting in a real Windows or Linux terminal, and the MCP connection inside the reopened desktop apps.
 
