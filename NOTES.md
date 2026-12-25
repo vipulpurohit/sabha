@@ -19,6 +19,8 @@ Not tested yet: pasting in a real Windows or Linux terminal, and the MCP connect
 
 | Version | Problem |
 |---|---|
+| 0.2.7 | Limits sat on a line of their own and only Claude's weekly limit showed. Limit, Weekly, Reset and Status are now columns of the usage table. Antigravity's come from `agy usage --json` (no model turn), Codex's from the newest real reading in its session files; members with no source show "no data" |
+| 0.2.7 | A Codex window at 100% showed "ok" next to a full red bar. A full window now counts as limited until its reset |
 | 0.2.6 | The usage panel did not show how close a member was to its limit. It now has coloured Limit (5-hour) and Weekly bars, the next reset and a status (ok, limited until a time, unknown). Codex reports these in its rollout file, Claude in its rate-limit events; others show "unknown" |
 | 0.2.6 | A member out of its limit filled the screen with the tool's long sales text. It now says "Codex: Usage limit reached. Next reset at 16:54." |
 | 0.2.5 | Token counts missed most turns and mixed up "new" and cached tokens. Every run now records its reading, partial and missing ones are marked, and the report says how many turns were measured. A live panel shows tokens and runs for the session and each member (`/usage`, `sabha usage`) |

@@ -90,35 +90,38 @@ function limitedResetAt(lim) {
   return pReset ?? toMs(lim.resetAt) ?? sReset;
 }
 
-/** Derive per-agent rate/limit snapshots and status ('ok' | 'limited' | 'warning' | 'unknown') from log events. */
-export function agentLimits(events, agents = [], now = Date.now()) {
+/** Derive per-agent rate/limit snapshots and status ('ok' | 'limited' | 'waiting' | 'warning' | 'unknown') from log events and live polls. */
+export function agentLimits(events, agents = [], now = Date.now(), liveLimits = new Map()) {
   const map = new Map([...agents].map((id) => [id, { status: 'unknown' }]));
+  const apply = (entry, lim, verb, at) => {
+    if (!lim || typeof lim !== 'object') return;
+    if (lim.primary) entry.primary = lim.primary;
+    if (lim.secondary) entry.secondary = lim.secondary;
+    if (lim.observedAt) entry.observedAt = lim.observedAt;
+    const isLimited = lim.status === 'limited';
+    const nextReset = isLimited
+      ? limitedResetAt(lim)
+      : (toMs(lim.primary?.resetAt) ?? toMs(lim.resetAt) ?? toMs(lim.secondary?.resetAt));
+    if (nextReset) entry.resetAt = nextReset;
+    if (isLimited) {
+      entry.status = 'limited';
+      entry.limitedUntilMs = nextReset;
+      entry.until = nextReset ? formatReset(nextReset, at ?? now) : entry.until;
+    } else if (lim.status === 'warning') {
+      entry.status = 'warning';
+      delete entry.until;
+      delete entry.limitedUntilMs;
+    } else if (verb === 'TURN') {
+      entry.status = 'ok';
+      delete entry.until;
+      delete entry.limitedUntilMs;
+    }
+  };
   for (const e of events) {
     if (e.verb !== 'TURN' && e.verb !== 'LOST') continue;
     if (!map.has(e.agent)) map.set(e.agent, { status: 'unknown' });
     const entry = map.get(e.agent);
-    if (e.limits && typeof e.limits === 'object') {
-      if (e.limits.primary) entry.primary = e.limits.primary;
-      if (e.limits.secondary) entry.secondary = e.limits.secondary;
-      const isLimited = e.limits.status === 'limited';
-      const nextReset = isLimited
-        ? limitedResetAt(e.limits)
-        : (toMs(e.limits.primary?.resetAt) ?? toMs(e.limits.resetAt) ?? toMs(e.limits.secondary?.resetAt));
-      if (nextReset) entry.resetAt = nextReset;
-      if (isLimited) {
-        entry.status = 'limited';
-        entry.limitedUntilMs = nextReset;
-        entry.until = nextReset ? formatReset(nextReset, e.at ?? now) : entry.until;
-      } else if (e.limits.status === 'warning') {
-        entry.status = 'warning';
-        delete entry.until;
-        delete entry.limitedUntilMs;
-      } else if (e.verb === 'TURN') {
-        entry.status = 'ok';
-        delete entry.until;
-        delete entry.limitedUntilMs;
-      }
-    }
+    if (e.limits) apply(entry, e.limits, e.verb, e.at);
     if (e.verb === 'LOST') {
       const hit = parseLimitError(e.error);
       if (hit) {
@@ -135,17 +138,37 @@ export function agentLimits(events, agents = [], now = Date.now()) {
       delete entry.limitedUntilMs;
     }
   }
-  // Clear windows and limited statuses once their reset timestamp has passed.
+  // Overlay live polled data (e.g. `agy usage --json` or newest non-null Codex rollout).
+  for (const [id, lim] of liveLimits) {
+    if (!lim) continue;
+    if (!map.has(id)) map.set(id, { status: 'unknown' });
+    const entry = map.get(id);
+    if (lim.primary) entry.primary = lim.primary;
+    if (lim.secondary) entry.secondary = lim.secondary;
+    if (lim.observedAt) entry.observedAt = lim.observedAt;
+    const activeReset = toMs(lim.primary?.resetAt) ?? toMs(lim.resetAt) ?? toMs(lim.secondary?.resetAt);
+    if (!entry.resetAt && activeReset) entry.resetAt = activeReset;
+    else if (activeReset && entry.status !== 'limited') entry.resetAt = activeReset;
+    if (entry.status === 'unknown') {
+      entry.status = lim.status === 'limited' ? 'limited' : 'ok';
+      if (entry.status === 'limited') {
+        const r = limitedResetAt(lim);
+        entry.limitedUntilMs = r;
+        if (r) entry.until = formatReset(r, now);
+      }
+    }
+  }
+  // Clear expired windows; show "reset HH:MM · waiting" for a limited agent whose reset time passed.
   for (const entry of map.values()) {
     if (entry.primary?.resetAt && toMs(entry.primary.resetAt) <= now) delete entry.primary;
     if (entry.secondary?.resetAt && toMs(entry.secondary.resetAt) <= now) delete entry.secondary;
-    if (entry.limitedUntilMs && entry.limitedUntilMs <= now) {
-      entry.status = 'unknown';
+    const limitPassed = (entry.limitedUntilMs && entry.limitedUntilMs <= now)
+      || (entry.status === 'limited' && entry.resetAt && entry.resetAt <= now && !entry.limitedUntilMs);
+    if (limitPassed) {
+      entry.status = 'waiting';
+      entry.waitingUntil = entry.until || (entry.limitedUntilMs ? formatReset(entry.limitedUntilMs, now) : entry.resetAt ? formatReset(entry.resetAt, now) : undefined);
       delete entry.until;
       delete entry.limitedUntilMs;
-    } else if (entry.status === 'limited' && entry.resetAt && entry.resetAt <= now && !entry.limitedUntilMs) {
-      entry.status = 'unknown';
-      delete entry.until;
     }
     const activeResets = [toMs(entry.primary?.resetAt), toMs(entry.secondary?.resetAt)].filter((t) => t && t > now);
     if (entry.resetAt && entry.resetAt <= now) {
@@ -158,7 +181,7 @@ export function agentLimits(events, agents = [], now = Date.now()) {
 }
 
 // One run ends with TURN or LOST. The per-thread total is only a baseline, never a run cost.
-export function sessionUsage(events, agents = [], now = Date.now()) {
+export function sessionUsage(events, agents = [], now = Date.now(), liveLimits = new Map()) {
   const empty = () => ({ runs: 0, measured: 0, complete: 0, timed: 0, ms: 0, input: 0, cached: 0, output: 0, total: 0 });
   const all = empty();
   const members = new Map([...agents].map((id) => [id, empty()]));
@@ -183,7 +206,7 @@ export function sessionUsage(events, agents = [], now = Date.now()) {
     }
     runs.push({ event: e, number: all.runs, memberRun: member.runs, measured, timed });
   }
-  return { all, members, runs, limits: agentLimits(events, agents, now) };
+  return { all, members, runs, limits: agentLimits(events, agents, now, liveLimits) };
 }
 
 const duration = (ms) => ms < 1000 ? `${ms}ms` : `${Number((ms / 1000).toFixed(3))}s`;

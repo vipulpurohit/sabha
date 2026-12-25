@@ -31,6 +31,176 @@ const toMs = (n) => (typeof n === 'number' && Number.isFinite(n) && n > 0 ? (n <
 const toPct = (n) => (typeof n === 'number' && Number.isFinite(n) && n >= 0 ? (n > 0 && n <= 1 ? n * 100 : n <= 100 ? n : 100) : undefined);
 
 const codexRolloutCache = new Map();
+const codexLatestCache = { home: null, bestPath: null, files: new Map(), result: undefined, checkedAt: 0 };
+
+function parseCodexRolloutFile(filePath) {
+  let text;
+  try {
+    const size = fs.statSync(filePath).size;
+    const readSize = Math.min(size, 512 * 1024);
+    const fd = fs.openSync(filePath, 'r');
+    try {
+      const buf = Buffer.alloc(readSize);
+      fs.readSync(fd, buf, 0, readSize, size - readSize);
+      text = buf.toString('utf8');
+    } finally {
+      fs.closeSync(fd);
+    }
+  } catch {
+    return undefined;
+  }
+  const lines = text.split('\n');
+  for (let i = lines.length - 1; i >= 0; i--) {
+    if (!lines[i].includes('"rate_limits"')) continue;
+    let obj;
+    try {
+      obj = JSON.parse(lines[i]);
+    } catch {
+      continue;
+    }
+    const rl = obj?.rate_limits ?? obj?.payload?.rate_limits;
+    if (!rl || typeof rl !== 'object') continue;
+    const pPct = toPct(rl.primary?.used_percent);
+    const sPct = toPct(rl.secondary?.used_percent);
+    const pReset = toMs(rl.primary?.resets_at);
+    const sReset = toMs(rl.secondary?.resets_at);
+    const reached = typeof rl.rate_limit_reached_type === 'string' && rl.rate_limit_reached_type ? rl.rate_limit_reached_type : undefined;
+    const limited = rl.rate_limit_reached_type != null || (pPct ?? 0) >= 100 || (sPct ?? 0) >= 100;
+    if (pPct === undefined && sPct === undefined && !limited) continue;
+    const resetAt = limited && (sPct ?? 0) >= 100 && (pPct ?? 0) < 100 && sReset ? sReset : (pReset ?? sReset);
+    const ts = obj.timestamp ? Date.parse(obj.timestamp) : NaN;
+    let observedAt;
+    try {
+      observedAt = Number.isFinite(ts) ? ts : fs.statSync(filePath).mtimeMs;
+    } catch {
+      observedAt = Number.isFinite(ts) ? ts : undefined;
+    }
+    return {
+      ...(pPct !== undefined ? { primary: { percent: pPct, ...(pReset ? { resetAt: pReset } : {}) } } : {}),
+      ...(sPct !== undefined ? { secondary: { percent: sPct, ...(sReset ? { resetAt: sReset } : {}) } } : {}),
+      ...(resetAt ? { resetAt } : {}),
+      ...(reached ? { reached } : {}),
+      ...(observedAt ? { observedAt } : {}),
+      status: limited ? 'limited' : 'ok',
+    };
+  }
+  return undefined;
+}
+
+/** Read the newest non-null Codex rate_limits walking date folders newest first, cached by file mtime. */
+export function readLatestCodexLimits(codexHome = process.env.CODEX_HOME || path.join(os.homedir(), '.codex')) {
+  const sessionsDir = path.join(codexHome, 'sessions');
+  if (!fs.existsSync(sessionsDir)) return undefined;
+  if (codexLatestCache.home !== codexHome) {
+    codexLatestCache.home = codexHome;
+    codexLatestCache.bestPath = null;
+    codexLatestCache.files.clear();
+    codexLatestCache.result = undefined;
+  }
+  const visit = (dir, depth) => {
+    if (depth > 4) return undefined;
+    let entries;
+    try {
+      entries = fs.readdirSync(dir, { withFileTypes: true });
+    } catch {
+      return undefined;
+    }
+    const files = [];
+    const dirs = [];
+    for (const entry of entries) {
+      if (entry.isSymbolicLink()) continue;
+      if (entry.isDirectory()) dirs.push(entry.name);
+      else if (entry.isFile() && entry.name.startsWith('rollout-') && entry.name.endsWith('.jsonl')) {
+        const full = path.join(dir, entry.name);
+        try {
+          const st = fs.statSync(full);
+          files.push({ full, mtimeMs: st.mtimeMs, size: st.size });
+        } catch { /* vanished */ }
+      }
+    }
+    files.sort((a, b) => b.mtimeMs - a.mtimeMs);
+    for (const c of files) {
+      const cached = codexLatestCache.files.get(c.full);
+      let parsed;
+      if (cached && cached.mtimeMs === c.mtimeMs && cached.size === c.size) parsed = cached.parsed;
+      else {
+        parsed = parseCodexRolloutFile(c.full);
+        codexLatestCache.files.set(c.full, { mtimeMs: c.mtimeMs, size: c.size, parsed });
+      }
+      if (parsed) {
+        codexLatestCache.bestPath = c.full;
+        codexLatestCache.result = parsed;
+        return parsed;
+      }
+    }
+    dirs.sort((a, b) => b.localeCompare(a));
+    for (const name of dirs) {
+      const hit = visit(path.join(dir, name), depth + 1);
+      if (hit) return hit;
+    }
+    return undefined;
+  };
+  return visit(sessionsDir, 0);
+}
+
+/** Parse `agy usage --json` output into normalized primary (5h) and secondary (weekly) quota bars. */
+export function parseAgyUsage(raw) {
+  let obj;
+  try {
+    obj = typeof raw === 'string' ? JSON.parse(raw) : raw;
+  } catch {
+    return undefined;
+  }
+  const groups = obj?.command?.data?.groups;
+  if (!Array.isArray(groups)) return undefined;
+  let primary, secondary;
+  const pick = (cur, next) => (!cur || next.percent > cur.percent ? next : cur);
+  const parseReset = (iso) => {
+    if (typeof iso !== 'string' || !iso || /^1970-01-01T00:00:00/.test(iso)) return undefined;
+    const ms = Date.parse(iso);
+    return Number.isFinite(ms) && ms > 0 ? ms : undefined;
+  };
+  for (const group of groups) {
+    const buckets = group?.buckets;
+    if (!Array.isArray(buckets)) continue;
+    for (const b of buckets) {
+      if (!b || typeof b !== 'object' || b.disabled === true || b.enabled === false) continue;
+      const frac = b.remaining_fraction;
+      if (typeof frac !== 'number' || !Number.isFinite(frac) || frac < 0 || frac > 1) continue;
+      const percent = Math.max(0, Math.min(100, 100 * (1 - frac)));
+      const resetAt = parseReset(b.reset_time);
+      const entry = { percent, ...(resetAt ? { resetAt } : {}) };
+      const id = String(b.id ?? '');
+      const win = String(b.window ?? '').toLowerCase();
+      if (win === '5h' || /-5h$/i.test(id)) primary = pick(primary, entry);
+      else if (win === 'weekly' || /-weekly$/i.test(id)) secondary = pick(secondary, entry);
+    }
+  }
+  if (!primary && !secondary) return undefined;
+  const limited = (primary?.percent ?? 0) >= 100 || (secondary?.percent ?? 0) >= 100;
+  const resetAt = primary?.resetAt ?? secondary?.resetAt;
+  return {
+    ...(primary ? { primary } : {}),
+    ...(secondary ? { secondary } : {}),
+    ...(resetAt ? { resetAt } : {}),
+    observedAt: Date.now(),
+    status: limited ? 'limited' : 'ok',
+  };
+}
+
+/** Poll `agy usage --json` asynchronously (timeout <= 10s). Returns undefined on any failure. */
+export function readAgyLimits(bin = 'agy', timeout = 10_000, runExec = execFile) {
+  return new Promise((resolve) => {
+    try {
+      runExec(bin, ['usage', '--json'], { timeout: Math.min(timeout, 10_000), maxBuffer: 1 << 20, shell: WIN && /\.(cmd|bat)$/i.test(bin), windowsHide: true }, (e, out) => {
+        if (e) return resolve(undefined);
+        resolve(parseAgyUsage(out));
+      });
+    } catch {
+      resolve(undefined);
+    }
+  });
+}
 
 function findRolloutInDir(dir, suffix) {
   let match = null;
@@ -51,7 +221,7 @@ function findRolloutInDir(dir, suffix) {
   return match;
 }
 
-/** Read the newest Codex rate_limits record from the thread rollout file, or return undefined. */
+/** Read the newest Codex rate_limits record from the thread rollout file, falling back to the latest non-null rollout. */
 export function readCodexLimits(thread, codexHome = process.env.CODEX_HOME || path.join(os.homedir(), '.codex'), now = Date.now()) {
   if (!thread || !/^[\w-]+$/.test(thread)) return undefined;
   const sessionsDir = path.join(codexHome, 'sessions');
@@ -100,52 +270,11 @@ export function readCodexLimits(thread, codexHome = process.env.CODEX_HOME || pa
       };
       visit(sessionsDir, 0);
     }
-    if (!best) return undefined;
+    if (!best) return readLatestCodexLimits(codexHome);
     matchPath = best.full;
     codexRolloutCache.set(thread, matchPath);
   }
-  let text;
-  try {
-    const size = fs.statSync(matchPath).size;
-    const readSize = Math.min(size, 512 * 1024);
-    const fd = fs.openSync(matchPath, 'r');
-    try {
-      const buf = Buffer.alloc(readSize);
-      fs.readSync(fd, buf, 0, readSize, size - readSize);
-      text = buf.toString('utf8');
-    } finally {
-      fs.closeSync(fd);
-    }
-  } catch {
-    return undefined;
-  }
-  const lines = text.split('\n');
-  for (let i = lines.length - 1; i >= 0; i--) {
-    if (!lines[i].includes('"rate_limits"')) continue;
-    let obj;
-    try {
-      obj = JSON.parse(lines[i]);
-    } catch {
-      continue;
-    }
-    const rl = obj?.rate_limits ?? obj?.payload?.rate_limits;
-    if (!rl || typeof rl !== 'object') continue;
-    const pPct = toPct(rl.primary?.used_percent);
-    const sPct = toPct(rl.secondary?.used_percent);
-    const pReset = toMs(rl.primary?.resets_at);
-    const sReset = toMs(rl.secondary?.resets_at);
-    const reached = typeof rl.rate_limit_reached_type === 'string' && rl.rate_limit_reached_type ? rl.rate_limit_reached_type : undefined;
-    const limited = rl.rate_limit_reached_type != null;
-    if (pPct === undefined && sPct === undefined && !pReset && !sReset && !limited) continue;
-    return {
-      ...(pPct !== undefined ? { primary: { percent: pPct, ...(pReset ? { resetAt: pReset } : {}) } } : {}),
-      ...(sPct !== undefined ? { secondary: { percent: sPct, ...(sReset ? { resetAt: sReset } : {}) } } : {}),
-      ...(pReset ? { resetAt: pReset } : sReset ? { resetAt: sReset } : {}),
-      ...(reached ? { reached } : {}),
-      status: limited ? 'limited' : 'ok',
-    };
-  }
-  return undefined;
+  return parseCodexRolloutFile(matchPath) ?? readLatestCodexLimits(codexHome);
 }
 
 const claude = {
@@ -243,11 +372,12 @@ const antigravity = {
     return s?.tool_name && s.state === 'ACTIVE' ? { doing: doing(s.tool_name, s.tool_info?.parameters) } : {};
   },
   models: async (bin) => (await output(bin, ['models'])).split('\n').map((l) => l.split('\t')[0].trim()).filter((m) => /^[\w.-]+$/.test(m)),
+  pollLimits: (bin) => readAgyLimits(bin),
 };
 
 // Written from its documentation, not yet tried against a real one: it prints one JSON object at the end, so no live activity.
 const geminiCli = {
-  ...antigravity, running: false, noSearch: false, bins: ['gemini'], install: 'npm install -g @google/gemini-cli', input: undefined, whole: true,
+  ...antigravity, running: false, noSearch: false, pollLimits: undefined, bins: ['gemini'], install: 'npm install -g @google/gemini-cli', input: undefined, whole: true,
   args: ({ thread, edit, model }) => ['--output-format', 'json', '--approval-mode', edit ? 'auto_edit' : 'plan',
     ...(model ? ['--model', model] : []), ...(thread ? ['--resume', thread] : [])],
   read(e) {

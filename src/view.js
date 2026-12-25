@@ -10,7 +10,7 @@ import { config, post, read, readDiary, readLive, readNote } from './store.js';
 import { clock, faces, phase, rate, say, stand, start, status, STEPS, stop } from './session.js';
 import { definition, VERBS } from './sutra.js';
 import { checkSetting, fold, SETTINGS } from './team.js';
-import { available } from './agents.js';
+import { available, readLatestCodexLimits } from './agents.js';
 
 const plain = process.env.NO_COLOR || (!process.stdout.isTTY && !process.env.FORCE_COLOR);
 const sgr = (code) => (text) => (plain ? text : `\x1b[${code}m${text}\x1b[0m`);
@@ -341,54 +341,70 @@ export function progressBar(percent, barWidth = 6) {
   return ink(limitColor(clamped))(`${bar} ${String(clamped).padStart(3)}%`);
 }
 
-function statusText(lim) {
-  if (!lim || lim.status === 'unknown') return dim('unknown');
+function ageText(observedAt, now) {
+  if (!observedAt || now - observedAt <= 3_600_000) return '';
+  const mins = Math.round((now - observedAt) / 60_000);
+  return mins < 1440 ? `${Math.round(mins / 60)}h` : `${Math.round(mins / 1440)}d`;
+}
+
+function statusText(lim, now) {
+  if (!lim || lim.status === 'unknown') return dim('no data');
   if (lim.status === 'limited') return ink(DANGER)(lim.until ? `limited until ${lim.until}` : 'limited');
+  if (lim.status === 'waiting') return ink(ALERT)(lim.waitingUntil ? `reset ${lim.waitingUntil} · waiting` : 'waiting');
   if (lim.status === 'warning') return ink(ALERT)('warning');
-  return ink(GOOD)('ok');
+  const age = ageText(lim.observedAt, now);
+  return ink(GOOD)('ok') + (age ? dim(` (${age})`) : '');
 }
 
-function formatTable(rows, counts, width, styleRow) {
-  const widths = rows[0].map((_, i) => Math.max(...rows.map((r) => wide(r[i]))));
-  const count = counts.find((n) => widths.slice(0, n).reduce((a, b) => a + b, 0) + (n - 1) * 2 <= width);
-  if (!count) return null;
-  return rows.map((r, i) => {
-    const line = r.slice(0, count).map((v, j) => {
-      const gap = Math.max(0, widths[j] - wide(v));
-      return j ? ' '.repeat(gap) + v : v + ' '.repeat(gap);
-    }).join('  ');
-    return styleRow(line, i);
-  });
+function pickTable(rows, columnSets, width, styleRow) {
+  for (const cols of columnSets) {
+    const view = rows.map((r) => cols.map((c) => r[c]));
+    const widths = view[0].map((_, i) => Math.max(...view.map((r) => wide(r[i]))));
+    if (widths.reduce((a, b) => a + b, 0) + (cols.length - 1) * 2 <= width) {
+      return view.map((r, i) => {
+        const line = r.map((v, j) => {
+          const gap = Math.max(0, widths[j] - wide(v));
+          return j ? ' '.repeat(gap) + v : v + ' '.repeat(gap);
+        }).join('  ');
+        return styleRow(line, i);
+      });
+    }
+  }
+  return null;
 }
 
-// Keep the total visible even when the input line or a short terminal crowds out the table.
-export function usagePanel({ all, members, limits = new Map() }, width, height) {
+// One unified table: drop In/Cached/Out first, then Agent time, then Reset. Tokens and Status stay visible.
+export function usagePanel({ all, members, limits = new Map() }, width, height, now = Date.now()) {
   if (height < 1 || width < 1) return [];
   const tokens = (r, key) => !r.runs ? '0' : !r.measured ? '–' : compact.format(r[key]) + (r.complete < r.runs ? '*' : '');
   const time = (r) => !r.runs ? '0s' : !r.timed ? '–' : (r.ms < 60000 ? (r.ms / 1000).toFixed(1) + 's' : Math.floor(r.ms / 60000) + 'm' + String(Math.floor(r.ms / 1000) % 60).padStart(2, '0')) + (r.timed < r.runs ? '*' : '');
   const limited = [...limits].filter(([, l]) => l.status === 'limited').map(([id, l]) => `${id} limited${l.until ? ` until ${l.until}` : ''}`);
   const summary = () => [fit(bold(`${all.runs} runs · ${tokens(all, 'total')} tokens · agent time ${time(all)} · /usage`) + (limited.length ? ` · ${ink(DANGER)(limited.join(', '))}` : ''), width)];
   if (height < members.size + 2 || width < 27) return summary();
+  const barWidth = width >= 120 ? 6 : 4;
   const nameCap = Math.min(20, Math.floor(width / 3));
-  const row = ([name, r]) => [fit(name, nameCap), String(r.runs), tokens(r, 'total'), time(r), tokens(r, 'input'), tokens(r, 'cached'), tokens(r, 'output')];
-  const rows = [['/usage', 'Runs', 'Tokens', 'Agent time', 'In', 'Cached', 'Out'], row(['Total', all]), ...[...members].map(row)];
-  const usageLines = formatTable(rows, [7, 4, 3], width, (line, i) => (i === 0 ? dim(ink(YOU)(line)) : i === 1 ? bold(ink(YOU)(line)) : line));
-  if (!usageLines) return summary();
-
-  const left = height - usageLines.length;
-  const memberIds = [...members.keys()];
-  if (left < memberIds.length + 1) return usageLines;
-  const barWidth = width >= 80 ? 8 : 6;
-  const limitRows = [
-    ['Limits', 'Limit', 'Weekly', 'Reset', 'Status'],
-    ...memberIds.map((id) => {
-      const lim = limits.get(id);
-      const reset = lim?.resetAt ? formatReset(lim.resetAt) : dim('–');
-      return [fit(id, nameCap), progressBar(lim?.primary?.percent, barWidth), progressBar(lim?.secondary?.percent, barWidth), reset, statusText(lim)];
+  const totalRow = [fit('Total', nameCap), String(all.runs), tokens(all, 'total'), time(all), tokens(all, 'input'), tokens(all, 'cached'), tokens(all, 'output'), dim('–'), dim('–'), dim('–'), ''];
+  const rows = [
+    ['/usage', 'Runs', 'Tokens', 'Agent time', 'In', 'Cached', 'Out', 'Limit', 'Weekly', 'Reset', 'Status'],
+    totalRow,
+    ...[...members].map(([name, r]) => {
+      const lim = limits.get(name);
+      const reset = lim?.resetAt ? formatReset(lim.resetAt, now) : dim('–');
+      return [fit(name, nameCap), String(r.runs), tokens(r, 'total'), time(r), tokens(r, 'input'), tokens(r, 'cached'), tokens(r, 'output'),
+        progressBar(lim?.primary?.percent, barWidth), progressBar(lim?.secondary?.percent, barWidth), reset, statusText(lim, now)];
     }),
   ];
-  const limitLines = formatTable(limitRows, [5, 4, 3, 2], width, (line, i) => (i === 0 ? dim(ink(YOU)(line)) : line));
-  return limitLines ? [...usageLines, ...limitLines] : usageLines;
+  // Column indices: 0 Agent, 1 Runs, 2 Tokens, 3 Agent time, 4 In, 5 Cached, 6 Out, 7 Limit, 8 Weekly, 9 Reset, 10 Status.
+  const sets = [
+    [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10],
+    [0, 1, 2, 3, 7, 8, 9, 10],
+    [0, 1, 2, 7, 8, 9, 10],
+    [0, 1, 2, 7, 8, 10],
+    [0, 2, 7, 10],
+    [0, 2, 10],
+  ];
+  const lines = pickTable(rows, sets, width, (line, i) => (i === 0 ? dim(ink(YOU)(line)) : i === 1 ? bold(ink(YOU)(line)) : line));
+  return lines ?? summary();
 }
 
 /** Shows a session and lets the person speak. Without a terminal it prints until the session needs somebody. */
@@ -400,7 +416,36 @@ export async function attach(id) {
     completer: (l) => { const m = /@[\w-]*$/.exec(l); return m ? [['all', ...members().keys()].map((k) => `@${k} `).filter((k) => k.startsWith(m[0])), m[0]] : [[], l]; } }) : null;
   const out = (s) => process.stdout.write(s);
 
-  let totals = sessionUsage(read(id), members().keys());
+  const liveLimits = new Map();
+  let lastCodexPoll = 0, lastAgyPoll = 0, lastAgyLost = 0, agyPolling = false, closed = false;
+  const refreshLiveLimits = (membersMap, events, force = false) => {
+    for (const [mId, m] of membersMap) {
+      if (m.cli === 'codex') {
+        if (!force && lastCodexPoll && Date.now() - lastCodexPoll < 60_000) continue;
+        lastCodexPoll = Date.now();
+        const lim = readLatestCodexLimits();
+        if (lim) liveLimits.set(mId, lim);
+      } else if (m.pollLimits) {
+        const lostCount = events.filter((e) => e.verb === 'LOST' && e.agent === mId).length;
+        const due = force || !lastAgyPoll || Date.now() - lastAgyPoll >= 5 * 60_000 || lostCount > lastAgyLost;
+        if (!due || agyPolling) continue;
+        agyPolling = true;
+        lastAgyPoll = Date.now();
+        lastAgyLost = lostCount;
+        m.pollLimits(m.bin).then((lim) => {
+          agyPolling = false;
+          if (lim) liveLimits.set(mId, lim);
+          if (!closed && !busy) {
+            const ev = read(id);
+            totals = sessionUsage(ev, members().keys(), Date.now(), liveLimits);
+            draw();
+          }
+        }).catch(() => { agyPolling = false; });
+      }
+    }
+  };
+  let totals = sessionUsage(read(id), members().keys(), Date.now(), liveLimits);
+  if (tty) refreshLiveLimits(members(), read(id), true);
   const bottom = (s, faces_) => {
     const live = readLive(id);
     const spin = '⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏'[tick % 10];
@@ -467,7 +512,10 @@ export async function attach(id) {
     const last = events.at(-1);
     if (events.length === shown || (tty && last.who !== 'you' && Date.now() - last.at < 300)) return []; // a turn is written line by line: wait for all of it
     const ctx = context(events);
-    if (tty) totals = sessionUsage(events, ctx.members.keys());
+    if (tty) {
+      refreshLiveLimits(ctx.members, events);
+      totals = sessionUsage(events, ctx.members.keys(), Date.now(), liveLimits);
+    }
     const lines = tidy(tty ? brief(events.slice(shown), ctx) : events.slice(shown).flatMap((e) => render(e, ctx)));
     shown = events.length;
     return lines;
@@ -525,6 +573,7 @@ export async function attach(id) {
   const timer = setInterval(() => {
     if (busy) return;
     tick++;
+    if (tick % 1500 === 0) refreshLiveLimits(members(), read(id));
     const lines = news();
     if (lines.length || entered || !drawn || Object.keys(readLive(id)).length || tick % 10 === 0) draw(lines);
   }, 200);
@@ -546,6 +595,7 @@ export async function attach(id) {
     if (!rl.closed) draw([...news(), ...tidy(lines.length ? ['', ...lines, ''] : [])]);
   });
   await new Promise((resolve) => { left = resolve; rl.on('close', resolve); rl.on('SIGINT', resolve); });
+  closed = true;
   clearInterval(timer);
   process.stdout.off('resize', resized);
   erase();
