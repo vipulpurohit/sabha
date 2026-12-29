@@ -22,6 +22,8 @@ Not tested yet: pasting in a real Windows or Linux terminal, and the MCP connect
 |---|---|
 | 0.5.0 | Asked for a "bike dealer", the team made a page for bicycles; the person meant motorbikes. What can mean two things is asked first |
 | 0.5.0 | One member fetched photos for five minutes in many short steps while the others waited; the limits counted only single commands, and Claude moved a command that ran out of time to the background and waited on. sabha times it itself for every member: 4 minutes for a step, 3 for all fetching of a turn, then it goes on with what it has |
+| 0.5.1 | A small model that was to build said after four seconds that it cannot edit, without trying: its earlier turns had only let it read. It is told once that it can write now, before somebody else gets the work |
+| 0.5.1 | `auto` could go to the largest models by itself. High and xhigh wait for the person's yes, with a warning at the plan; with `--yes` it never goes above mid |
 | 0.5.0 | Model and effort had to be set for each AI one by one, and only three tools were known. One level for all, `auto` by how hard the task is, Qwen and Copilot in the list, other tools named |
 | 0.5.0 | A session started in any folder, even the home folder, where the members could look through all the person's files. sabha warns and asks for a project folder; `--folder` names one |
 | 0.5.0 | Weight times priority made good ideas with a low priority disappear, and "the team is split" pointed at the wrong ideas. The two are added now, and what is near the limit is a close call |

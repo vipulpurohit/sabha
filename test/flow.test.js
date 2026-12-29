@@ -6,6 +6,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { after, describe, test } from 'node:test';
 import { fileURLToPath } from 'node:url';
+import { lastRequest } from '../src/view.js';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 // SABHA_PROGRAM tests a single-file build instead of the source
@@ -165,18 +166,33 @@ describe('sabha', { concurrency: 4 }, () => {
     assert.equal(verbs(alone.log(), 'ASK').length, 0, '--yes means no questions');
   });
 
-  test('one level sets model and effort of everybody, and with auto the first one says which', async () => {
+  test('one level sets model and effort of everybody; auto finds it, and asks before a costly one', async () => {
     const c = computer(all);
-    await c.run('build me something', '--level', 'auto');
+    const first = await c.run('build me something', '--level', 'auto');
     const id = c.ids()[0];
-    const level = verbs(c.log(), 'LEVEL');
-    assert.deepEqual(level.map((e) => [e.level, e.models.codex, e.models.gemini]), [['mid', { model: 'sol', level: 'medium' }, { level: 'low' }], ['high', { model: 'sol', level: 'high' }, { level: 'high' }]]);
-    assert.match(level[1].text, /^high, chosen for this task \(many parts to join\): Claude opus high, Codex sol high, Gemini high$/);
     const used = () => verbs(c.log(), 'TURN').map((e) => `${e.cli} ${e.asked ?? '-'} ${e.level}`);
-    assert.match(used()[0], / (medium|low)$/, 'the draft is made before anybody knows');
-    assert.ok(used().slice(1).every((x) => x.endsWith(' high')), used().join());
-    assert.ok(c.calls().every((x) => !/SIZE>|chosen for this task/.test(x.input.split('NEW MESSAGES')[1]?.split('YOU ARE')[0] ?? '')), 'costs the others no words');
-    assert.match((await c.run('status', id)).out, /opus, high effort/);
+    const costly = (list) => list.filter((x) => x.endsWith(' high'));
+    assert.deepEqual(verbs(c.log(), 'LEVEL').map((e) => [e.level, e.models.codex, e.wish?.level]), [['mid', { model: 'sol', level: 'medium' }, undefined], ['mid', { model: 'sol', level: 'medium' }, 'high']]);
+    assert.deepEqual(costly(used()), [], 'nothing costly before the person agrees');
+    assert.match(first.out, /▲ The team thinks this task needs level high \(many parts to join\): Claude opus high, Codex\s+sol\s+high,\s+Gemini\s+high\. That\s+uses\s+your\s+limits\s+much\s+faster/);
+    assert.match(first.out, /Approve with: sabha say \S+ high, or sabha say \S+ mid/);
+    assert.match((await c.run('approve', id)).err, /Say which level/, 'who has not seen the warning cannot agree to it');
+    assert.match((await c.run('status', id)).out, /needs level high[^]*Ask the person which: "high" or "mid"/);
+    const before = used().length;
+    await c.run('say', id, 'ok');
+    await c.until(() => verbs(c.log(), 'SAY').length, 'the result');
+    assert.equal(verbs(c.log(), 'APPROVE')[0].level, 'high');
+    assert.equal(lastRequest(c.log()), c.log().findIndex((e) => e.verb === 'MSG' || e.verb === 'SET'), 'opened again, it begins with the request');
+    assert.equal(costly(used()).length, used().length - before, 'from then on all of them at high');
+    assert.ok(c.calls().every((x) => !/SIZE>|until you agree/.test(x.input.split('NEW MESSAGES')[1]?.split('YOU ARE')[0] ?? '')), 'costs the others no words');
+    const careful = computer(all);
+    await careful.run('build me something', '--level', 'auto');
+    await careful.run('say', careful.ids()[0], 'mid');
+    await careful.until(() => verbs(careful.log(), 'SAY').length, 'the result');
+    const alone = computer(all);
+    await alone.run('build me something', '--level', 'auto', '--yes');
+    for (const x of [careful, alone]) assert.deepEqual(verbs(x.log(), 'TURN').filter((e) => e.level === 'high'), [], 'never above mid without a yes');
+    assert.match(verbs(alone.log(), 'LEVEL').at(-1).text, /judged high .* nobody asks you/);
     const fixed = computer(all);
     await fixed.run('set', 'level=low');
     await fixed.run('a tiny job', '--team', 'claude,codex/astra@high', '--yes');
@@ -184,6 +200,14 @@ describe('sabha', { concurrency: 4 }, () => {
     assert.deepEqual([...new Set(asked)].sort(), ['claude haiku low', 'codex astra high'], 'who has an own model keeps it');
     assert.ok(!fixed.calls().some((x) => /SIZE>/.test(x.input)), 'nobody is asked when the level is fixed');
     assert.match((await fixed.run('set', 'level=best')).err, /level is one of own, auto, low, mid, high, xhigh/);
+  });
+
+  test('a builder that gives up without trying is told once that it can write', async () => {
+    const c = computer(all);
+    await c.run('a tiny job, but a shy job', '--yes');
+    const log = c.log();
+    assert.deepEqual([verbs(log, 'TASK').length, verbs(log, 'STUCK').length, verbs(log, 'DONE').length], [1, 1, 1]);
+    assert.equal(verbs(log, 'STUCK')[0].who, verbs(log, 'DONE')[0].who, 'the work stays with the one who was chosen');
   });
 
   test('nothing starts among the own files of the person by accident, and the folder can be named', async () => {

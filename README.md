@@ -11,7 +11,7 @@ check the result and bring it to you.
 
 <br>
 
-<img src="docs/images/team.png" width="820" alt="sabha in a terminal: the request on a blue band, one line from each AI, the plan with a task for each, and the approval.">
+<img src="docs/images/team.png" width="820" alt="sabha in a terminal: the request on a blue band, the level, the plan that Gemini drafted, and the plan as Claude improved it, with what it dropped and why.">
 
 <sub>A real session. The blue band is you, everything below it is the team.</sub>
 
@@ -48,17 +48,19 @@ Go to your project folder and say what you want:
 sabha "a one-page website for my tea stall"
 ```
 
-1. **Choose the team** in your own words, such as `codex drafts, claude builds on high, no gemini`. Or press Enter to take everybody.
+1. **Choose the team.** One level sets model and effort of everybody: `low`, `mid`, `high`, `xhigh`, or `auto`, which picks one for the task and asks you before `high` or `xhigh`. You can also set each AI by itself, or say it in your own words. Or just press Enter.
 2. **Read the plan** and what was decided. Type `ok` to start it, or say what should change.
 3. **Get the result**, and a report in your project folder.
 
 <div align="center">
 
-<p><img src="docs/images/result.png" width="820" alt="After the approval: Claude writes the page, Codex finds two points to fix, Claude fixes them, Codex approves, and the result is reported."></p>
+<p><img src="docs/images/level.png" width="580" alt="The team screen: a row for all together with the levels own, auto, low, mid, high and xhigh, and below it the model and effort of Claude, Codex and Gemini."></p>
 
-<p><img src="docs/images/page.png" width="260" alt="The page they built, on a phone: a glass of tea, the opening hours, a menu with three prices and a green button to order on WhatsApp."></p>
+<p><img src="docs/images/result.png" width="820" alt="All three check the page and name points to fix. Then they weigh all points: four stay, three go. The result is reported."></p>
 
-<sub>What they built, in two minutes at low effort. Codex found two mistakes in Claude's work, and Claude fixed them.</sub>
+<p><img src="docs/images/page.png" width="260" alt="The page they built, on a phone: the name of the stall, a badge that says open now, three things to order with plus and minus buttons, and a bar with the total and a button to order on WhatsApp."></p>
+
+<sub>The team screen, the check at the end, and the page they built in four minutes at level low.</sub>
 
 </div>
 

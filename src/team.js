@@ -16,6 +16,7 @@ import { fileSummary } from './search.js';
 import { ideas, MOST, outcome, weigh, weighStep } from './weigh.js';
 import { decide, definition, GRAMMAR, parse, write } from './sutra.js';
 
+const GAVE_UP = 30_000;                                                      // whoever says so soon that it cannot be done has not tried
 const WAVES = 6;                    // how often the lead may hand out more work for one request
 const TALK = ['IDEA', 'FACT', 'ASK', 'ANS', 'OK', 'NO', 'DEF'];
 const SAMPLE = 'If YOU left something open, choose a believable sample, finish the job with it and tell YOU what is made up. Never leave blanks.';
@@ -35,7 +36,7 @@ export const SETTINGS = {
 
 /** Where a session stands, from its log. */
 export function fold(events) {
-  const s = { step: 'wait', stepAt: 0, round: 0, wave: 0, set: {}, lead: null, tasks: new Map(), threads: {}, seen: {}, turns: {}, spoke: {}, out: {}, heard: 0, defs: {}, said: [], asked: null, aside: null, made: new Set(), goalAt: 0, question: null, decided: new Map(), line: [], final: null, asks: null, points: false, power: null, judged: null };
+  const s = { step: 'wait', stepAt: 0, round: 0, wave: 0, set: {}, lead: null, tasks: new Map(), threads: {}, seen: {}, turns: {}, spoke: {}, out: {}, heard: 0, defs: {}, said: [], asked: null, aside: null, made: new Set(), goalAt: 0, question: null, decided: new Map(), line: [], final: null, asks: null, points: false, power: null, judged: null, agreed: null };
   for (const e of events) {
     e.made?.forEach((f) => s.made.add(f));
     if (e.verb === 'START') Object.assign(s, { cwd: e.cwd, root: e.root, at: e.at });
@@ -46,7 +47,7 @@ export function fold(events) {
       if (['open', 'draft'].includes(e.step)) s.opened = true;           // open: before 0.4.0
       s.about = e.asked;
       s.begins = !!e.goal;
-      if (e.goal) Object.assign(s, { goalAt: e.n, decided: new Map(), judged: null });
+      if (e.goal) Object.assign(s, { goalAt: e.n, decided: new Map(), judged: null, agreed: null });
       if (e.step === 'plan') s.asked = null;
       if (e.step === 'wait') s.approved = false;
     } else if (e.verb === 'TURN') {
@@ -67,8 +68,9 @@ export function fold(events) {
     else if (e.verb === 'LEVEL') s.power = e;
     else if (e.verb === 'SIZE') {
       const [, level, why] = /^(low|mid|medium|high|xhigh)\b[\s:,.–-]*(.*)$/i.exec(e.text) ?? [];
+      if (level) s.agreed = null;
       if (level) s.judged = { n: e.n, level: level.toLowerCase().replace('medium', 'mid'), why };
-    } else if (e.verb === 'APPROVE') s.approved = true;
+    } else if (e.verb === 'APPROVE') Object.assign(s, { approved: true, agreed: e.level ?? null });
     else if (e.verb === 'MSG') {
       s.said.push(e);
       if (e.who === 'you') s.question = null;
@@ -98,6 +100,9 @@ export const setting = (s, key, cfg = config()) => s.set[key] ?? cfg[key];
 
 /** The level for all, if there is one. */
 const levelFor = (s, cfg) => ((level) => (level === 'own' ? undefined : level))(setting(s, 'level', cfg));
+
+/** With auto: a level the team thinks the task needs and that costs the person much. It waits for their yes, and until then all stay at mid. */
+export const proposal = (s, cfg = config()) => (levelFor(s, cfg) === 'auto' && !s.agreed && ['high', 'xhigh'].includes(s.judged?.level) ? s.judged : null);
 
 /** The members of a session, with the models and efforts of its level. */
 export const membersOf = (s, cfg, clis) => team(setting(s, 'team', cfg), clis, levelFor(s, cfg) ? s.power?.models : {});
@@ -482,7 +487,7 @@ task at once. Change no files in this turn.`, { fallback: 'ANS', about: message 
       await before;
     }
     try {
-      let lines = null, who;
+      let lines = null, who, told = '';
       while (!lines && !signal.aborted) {
         who = members.get(t.to);
         if (!who || out.has(who.id) || (t.edit && !who.edit)) {
@@ -492,7 +497,12 @@ task at once. Change no files in this turn.`, { fallback: 'ANS', about: message 
           t = { ...t, to: next.id };
           who = next;
         }
-        lines = await turn(who, taskStep(t), { edit: t.edit, allowed: ['DONE', 'STUCK', 'FACT', 'ASK', 'DEF', 'DEC'], fallback: 'DONE', shape: report(t), task: t.id });
+        lines = await turn(who, told + taskStep(t), { edit: t.edit, allowed: ['DONE', 'STUCK', 'FACT', 'ASK', 'DEF', 'DEC'], fallback: 'DONE', shape: report(t), task: t.id });
+        const took = read(id).findLast((e) => e.verb === 'TURN' && e.task === t.id)?.ms;
+        if (t.edit && !told && took < GAVE_UP && lines?.some((l) => l.verb === 'STUCK')) {
+          told = 'You gave up without trying. Earlier turns only let you read, but in this one you have the tools to write in the project folder and to run commands. Try it first.\n\n';
+          lines = null;
+        }
       }
     } finally {
       release();
@@ -534,7 +544,7 @@ task at once. Change no files in this turn.`, { fallback: 'ANS', about: message 
 
   function toWork(s) {
     const edits = [...s.tasks.values()].some((t) => t.status === 'todo' && t.edit);
-    step(edits && !s.approved && !yes(setting(s, 'auto', cfg)) ? 'gate' : 'work', { wave: s.wave });
+    step(((edits && !s.approved) || proposal(s, cfg)) && !yes(setting(s, 'auto', cfg)) ? 'gate' : 'work', { wave: s.wave });
   }
 
 
@@ -551,13 +561,19 @@ task at once. Change no files in this turn.`, { fallback: 'ANS', about: message 
     const s = state();
     const wanted = levelFor(s, cfg);
     if (!wanted) return;
-    const level = wanted === 'auto' ? s.judged?.level ?? 'mid' : wanted;
+    const wish = proposal(s, cfg);
+    const level = wanted !== 'auto' ? wanted : wish ? 'mid' : s.agreed ?? s.judged?.level ?? 'mid';
     const judged = wanted === 'auto' ? s.judged?.n : undefined;
     const tools = [...new Set([...members.values()].map((m) => m.cli))];
     if (s.power?.level === level && s.power.judged === judged && tools.every((c) => s.power.models[c])) return;
-    const models = Object.fromEntries(await Promise.all(tools.map(async (c) => [c, clis[c].effort === false ? {} : atLevel(level, await (lists[c] ??= clis[c].models(clis[c].bin).catch(() => [])))])));
-    const why = wanted !== 'auto' ? '' : judged ? `, chosen for this task${s.judged.why ? ` (${s.judged.why.replace(/[.\s]+$/, '')})` : ''}` : ' until it is clear how hard the task is';
-    tell('LEVEL', `${level}${why}: ${[...team(setting(s, 'team', cfg), clis, models).values()].map((m) => `${m.name} ${[m.model, m.level].filter(Boolean).join(' ') || 'as it is set'}`).join(', ')}`, { level, models, ...(judged ? { judged } : {}) });
+    await Promise.all(tools.map(async (c) => { lists[c] ??= clis[c].effort === false ? null : await clis[c].models(clis[c].bin).catch(() => []); }));
+    const at = (l) => Object.fromEntries(tools.map((c) => [c, lists[c] ? atLevel(l, lists[c]) : {}]));
+    const who = (l) => [...team(setting(s, 'team', cfg), clis, at(l)).values()].map((m) => `${m.name} ${[m.model, m.level].filter(Boolean).join(' ') || 'as it is set'}`).join(', ');
+    const reason = s.judged?.why ? ` (${s.judged.why.replace(/[.\s]+$/, '')})` : '';
+    const alone = yes(setting(s, 'auto', cfg));
+    const why = wanted !== 'auto' ? '' : wish ? (alone ? `, though the task was judged ${wish.level}${reason}: with auto = yes nobody asks you, and ${wish.level} needs your yes` : ` until you agree to ${wish.level}${reason}`)
+      : s.agreed ? ', as you said' : judged ? `, chosen for this task${reason}` : ' until it is clear how hard the task is';
+    tell('LEVEL', `${level}${why}: ${who(level)}`, { level, models: at(level), ...(judged ? { judged } : {}), ...(wish ? { wish: { level: wish.level, reason, who: who(wish.level) } } : {}) });
   }
 
   async function steps() {
@@ -588,6 +604,7 @@ task at once. Change no files in this turn.`, { fallback: 'ANS', about: message 
         const lines = await turn(members.get(s.lead), draftStep(then, talk, mayAsk(s), byTask), { fallback: 'SAY', allowed: [...(byTask ? ['SIZE'] : []), 'PLAN', 'FEAT', 'DEC', 'SMALL', 'SAY', 'FACT', 'DEF', ...(mayAsk(s) ? ['ASK'] : [])], shape: toYou });
         if (signal.aborted) return;
         if (!lines) continue;                                                 // it is out: the others share the work anew
+        await settle();                                                       // the level is known now, and the approval has to name it
         if (!lines.some((l) => l.verb === 'PLAN')) {
           if (lines.some((l) => l.verb === 'SAY')) report_(s);
           if (lines.some((l) => l.verb === 'ASK')) return wait('draft', s.wave);
@@ -668,6 +685,7 @@ task at once. Change no files in this turn.`, { fallback: 'ANS', about: message 
           allowed: final ? ['SAY', 'ASK', 'FACT', 'DEC'] : [...(byTask && s.begins ? ['SIZE'] : []), 'PLAN', 'DEC', 'TASK', 'DROP', 'TALK', 'SAY', 'ASK', 'ANS', 'DEF', 'FACT', ...(s.fresh.length ? ['SET'] : [])] });
         if (signal.aborted) return;
         if (!lines) continue;                                                 // the lead is out: the loop picks another
+        await settle();
         const after = state();
         const todo = [...after.tasks.values()].filter((t) => t.status === 'todo');
         const said = lines.some((l) => l.verb === 'SAY');

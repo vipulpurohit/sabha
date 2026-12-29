@@ -66,7 +66,8 @@ ${bold('YOUR TEAM')}
 ${bold('FOR SCRIPTS AND OTHER TOOLS')}
   sabha "what you want" --team claude/opus@high,codex --lead codex --yes
     --team                       members, each with model and effort (low, medium, high, xhigh, max) if you like
-    --level auto                 one level for all: low, mid, high, xhigh; auto goes by how hard the task is; own as each is set
+    --level auto                 one level for all: low, mid, high, xhigh; auto goes by how hard the task is and asks you
+                                 before high or xhigh; own as each is set
     --lead codex                 who drafts the plan, and at the end fixes and reports
     --order codex,gemini,claude,codex
                                  who drafts, improves, builds, and has the last word; else sabha goes by their scores

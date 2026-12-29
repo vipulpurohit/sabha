@@ -63,7 +63,7 @@ sabha "what you want" --team claude/opus@high,codex@max --lead codex --yes
 | `xhigh` | its largest one | xhigh |
 | `auto` | by the task | by the task |
 
-With `auto` the member that drafts starts at `mid`, says how hard the task is and why, and from then on everybody works at that level. It costs no extra turn. You see the level and the reason before you approve the plan, and `/set level=mid` changes it. A new request is judged anew. A member with a model or effort of its own keeps it.
+With `auto` the member that drafts starts at `mid`, says how hard the task is and why, and from then on everybody works at that level. It costs no extra turn. `high` and `xhigh` use your limits much faster, so they need your yes: until then all stay at `mid`, and the plan comes with a warning that names the models. Type `ok` to start at that level, or `mid` to start at `mid`. With `--yes` nobody asks you, so `auto` never goes above `mid`; for more, name the level yourself: `--level high`. A new request is judged anew. A member with a model or effort of its own keeps it.
 
 sabha finds the size of a model in the tool's own description of it, so new models are found by themselves. Gemini gives no descriptions: there the level changes only the effort. In a script it is `--level auto`; for every time, `sabha set level=auto`.
 

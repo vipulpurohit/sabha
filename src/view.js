@@ -7,9 +7,9 @@ import { close, expand, open } from './input.js';
 import { formatReset, parseLimitError, sessionUsage, usageHistory } from './usage.js';
 import { decisions, insightsText, reportName, results, saveReport } from './report.js';
 import { config, post, read, readDiary, readLive, readNote } from './store.js';
-import { clock, doingNow, faces, phase, rate, say, stand, start, status, STEPS, stop } from './session.js';
+import { clock, doingNow, faces, phase, rate, say, stand, start, status, STEPS, stop, warning } from './session.js';
 import { definition, VERBS } from './sutra.js';
-import { checkSetting, fold, SETTINGS } from './team.js';
+import { checkSetting, fold, proposal, SETTINGS } from './team.js';
 import { available } from './agents.js';
 
 const plain = process.env.NO_COLOR || (!process.stdout.isTTY && !process.env.FORCE_COLOR);
@@ -87,6 +87,12 @@ export function fit(s, width = (process.stdout.columns || 80) - 1) {
 const ALERT = 179, GOOD = 114;
 const alert = (text) => bold(ink(ALERT)(text));
 
+/** At the plan: the warning about a level that costs much, if the team proposes one. */
+function costly(gate, events) {
+  const wish = events.findLast((x) => x.n < gate.n && x.verb === 'LEVEL')?.wish;
+  return wish ? ['', ...wrap(warning(null, wish), '  ', alert('▲ ')), `  Type ${bold('ok')} to start at ${wish.level}, or ${bold('mid')} to start at mid.`] : [];
+}
+
 /**
  * What the person needs and no more: their own words, one line for each turn, whatever needs them, the plan and the result.
  * `events` holds whole turns; everything that is left out here is in render(), which /more and other programs get.
@@ -97,6 +103,7 @@ export function brief(events, ctx) {
     const e = events[i];
     const title = e.verb === 'STEP' && (e.step === 'cross' && e.round > 1 ? '' : { ...STEPS, work: 'Work', plan: '', gate: '', wait: '', score: '' }[e.step]);
     if (title) lines.push('', bold(title));
+    if (e.verb === 'STEP' && e.step === 'gate') lines.push(...costly(e, ctx.events));
     if (['STEP', 'REVIEW', 'SCORES'].includes(e.verb)) continue;
     if (e.verb !== 'TURN') {
       lines.push(...render(e, ctx));
@@ -201,9 +208,9 @@ function turn(who, said, ctx) {
 }
 
 /** Where the last request of the person begins, as a place in the list of events. */
-function lastRequest(events) {
+export function lastRequest(events) {
   let i = events.findLastIndex((e) => e.verb === 'STEP' && e.goal);
-  while (i > 0 && events[i - 1].person && ['MSG', 'SET'].includes(events[i - 1].verb)) i--;
+  while (i > 0 && (events[i - 1].verb === 'LEVEL' || (events[i - 1].person && ['MSG', 'SET'].includes(events[i - 1].verb)))) i--;
   return Math.max(i, 0);
 }
 
@@ -216,8 +223,8 @@ export function render(e, ctx) {
     const said = `${e.to ? `→ ${members.get(e.to)?.name ?? e.to}: ` : ''}${e.text}`;
     return e.who === 'you' ? mine(said) : ['', ...message(said, '  ', `${face(e.who, members)}: `), ''];
   }
-  if (e.verb === 'STEP') return e.step === 'wait' ? (e.problems ? [dim(`The way of working can improve in ${e.problems} point${e.problems === 1 ? '' : 's'}: /insights`)] : []) : e.step === 'gate' ? ['', bold('Approve this plan?') + ' Type ok to start, or say what should change.'] : ['', line(STEPS[e.step])];
-  if (e.verb === 'APPROVE') return mine('approved the plan');
+  if (e.verb === 'STEP') return e.step === 'wait' ? (e.problems ? [dim(`The way of working can improve in ${e.problems} point${e.problems === 1 ? '' : 's'}: /insights`)] : []) : e.step === 'gate' ? [...costly(e, events), '', `${bold('Approve this plan?')} Type ok to start, or say what should change.`] : ['', line(STEPS[e.step])];
+  if (e.verb === 'APPROVE') return mine(`approved the plan${e.level ? ` at level ${e.level}` : ''}`);
   if (e.verb === 'FOLDER') return mine(`moved this session to ${e.cwd}`);
   if (e.verb === 'STOP') return mine('stopped the work');
   if (e.verb === 'REVIEW') return row(face(e.by, members), 'review', e.ok ? `✓ #${e.task} passed` : `✗ #${e.task} needs ${e.found === 1 ? 'a fix' : `${e.found} fixes`}`);
@@ -451,7 +458,7 @@ export async function attach(id) {
     const done = tasks.filter((t) => t.status === 'done' && !Object.values(live).some((l) => l.task === t.id)).length;
     // the one place that always says what the person has to do
     const now = s.running ? `${bold(`Working${tasks.length ? `, ${done} of ${tasks.length} tasks done` : ''}.`)} You need not do anything; type to join in.`
-      : s.step === 'gate' ? alert('▶ Your turn: type ok to start this plan, or say what to change.')
+      : s.step === 'gate' ? alert(proposal(s) ? `▶ Your turn: type ok to start at ${s.judged.level}, mid to start at mid, or say what to change.` : '▶ Your turn: type ok to start this plan, or say what to change.')
         : [...faces_.keys()].every((m) => s.out[m]) ? alert('▶ Stopped: nobody could go on (see above). Type continue to try again.')
         : s.stopped ? alert('▶ Stopped. Type go on, or say what to do instead.')
           : s.question ? alert(`▶ Your turn: answer the question of ${faces_.get(s.question)?.name ?? s.question} above.`)
@@ -555,7 +562,7 @@ export async function attach(id) {
       const s = stand(id);                                                   // looked at before the news, so that nothing said last is missed
       const lines = news();
       if (lines.length) out(lines.join('\n') + '\n');
-      if (s.step === 'gate' && !s.running) out(`Approve with: sabha say ${id} ok\n`);
+      if (s.step === 'gate' && !s.running) out(proposal(s) ? `Approve with: sabha say ${id} ${s.judged.level}, or sabha say ${id} mid\n` : `Approve with: sabha say ${id} ok\n`);
       if (s.asks && !s.running) out(`Answer with: sabha say ${id} "..."\n`);
       if (!s.running || (s.step === 'wait' && !s.fresh.length)) return; // with a fresh message the team is only about to start
       await new Promise((r) => setTimeout(r, 300));

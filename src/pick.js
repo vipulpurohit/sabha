@@ -173,7 +173,7 @@ export function scale(r) {
 
 const nameOf = (r) => { const { model } = parts(r); return model?.id ?? r.model ?? 'its own default'; };
 
-const MEANS = { own: 'Each AI with the model and effort below.', auto: 'The first AI starts at mid and says how hard the task is. From then on everybody works at that level.',
+const MEANS = { own: 'Each AI with the model and effort below.', auto: 'The first AI starts at mid and says how hard the task is. From then on everybody works at that level; high and xhigh only with your yes.',
   low: 'The small, fast model of each AI, and little thinking. For small, known things.', mid: 'The usual model of each AI at medium effort. For everyday work.',
   high: 'The usual model of each AI at high effort. For many parts, or work that is easy to get wrong.', xhigh: 'The largest model of each AI at xhigh effort. It uses your limits fastest.' };
 

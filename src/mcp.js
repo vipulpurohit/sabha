@@ -27,9 +27,9 @@ const TOOLS = {
     run: async (a) => (await say(a.session, a.text, guest(a.as)), `Said in ${a.session}. Ask session_status in a while for the answers.`),
   },
   session_approve: {
-    description: 'Approves the plan a session is waiting with, after which the team may change files. Only when the person has seen the plan and told you to approve it.',
-    properties: { session }, required: ['session'], annotations: { destructiveHint: true },
-    run: async (a) => (await approve(a.session), `Approved. The team of ${a.session} starts work.`),
+    description: 'Approves the plan a session is waiting with, after which the team may change files. Only when the person has seen the plan and told you to approve it. If the status shows a warning about the level, they must have chosen the level too.',
+    properties: { session, level: { type: 'string', enum: ['low', 'mid', 'high', 'xhigh'], description: 'Only if the plan proposes a level: the one the person chose' } }, required: ['session'], annotations: { destructiveHint: true },
+    run: async (a) => (await approve(a.session, a.level), `Approved. The team of ${a.session} starts work.`),
   },
 };
 

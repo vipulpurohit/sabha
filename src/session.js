@@ -5,7 +5,7 @@ import path from 'node:path';
 import { available } from './agents.js';
 import { decisions, insights, reportName, request, results } from './report.js';
 import { config, dir, HOME, ids, post, projectRoot, read, readLive, running } from './store.js';
-import { fold, membersOf } from './team.js';
+import { fold, membersOf, proposal } from './team.js';
 import { write } from './sutra.js';
 
 const YES = /^(ok(ay)?|y(es)?|approved?|go( ahead)?|start|haan?|theek hai)[.! ]*$/i;
@@ -51,7 +51,11 @@ export async function start(id) {
 export async function say(id, text, who = 'you') {
   if (who === 'you' && STOP.test(text.trim())) return stop(id);
   const s = stand(id);
-  if (who === 'you' && s.step === 'gate' && YES.test(text.trim())) return approve(id);
+  if (who === 'you' && s.step === 'gate') {
+    const wish = proposal(s);
+    const level = wish && /^(?:(?:ok(?:ay)?|yes|start at)[ ,]+)?(low|mid|medium|high|xhigh)[.! ]*$/i.exec(text.trim())?.[1].toLowerCase().replace('medium', 'mid');
+    if (level || YES.test(text.trim())) return approve(id, level ?? wish?.level);
+  }
   const to = /^@([\w-]+)[\s,:]+/.exec(text);
   const name = to?.[1].toLowerCase();
   const known = name === 'all' || (name && faces(s).has(name));
@@ -59,9 +63,17 @@ export async function say(id, text, who = 'you') {
   await start(id);
 }
 
-export async function approve(id) {
-  if (stand(id).step !== 'gate') throw new Error(`Session ${id} has no plan waiting for approval`);
-  post(id, { who: 'you', person: true, verb: 'APPROVE' });
+/** What an expensive level means, for the moment the person decides; nothing when none is proposed. */
+export function warning(s, wish = proposal(s) && s.power?.wish) {
+  return wish ? `The team thinks this task needs level ${wish.level}${wish.reason}: ${wish.who}. That uses your limits much faster than mid.` : '';
+}
+
+/** The plan may start; with a costly level proposed, only when the person has said which level. */
+export async function approve(id, level) {
+  const s = stand(id);
+  if (s.step !== 'gate') throw new Error(`Session ${id} has no plan waiting for approval`);
+  if (!level && proposal(s)) throw new Error(`${warning(s)}\nSay which level: sabha say ${id} ${s.judged.level}, or sabha say ${id} mid`);
+  post(id, { who: 'you', person: true, verb: 'APPROVE', ...(level ? { level } : {}) });
   await start(id);
 }
 
@@ -135,6 +147,7 @@ export function status(id) {
     `Goal: ${first(s.goal, 400)}`,
     `Folder: ${s.cwd}`,
     `Team: ${[...members.values()].map((m) => `${m.name} (${m.model ?? 'default model'}, ${m.level ?? 'default'} effort${m.id === s.lead ? ', lead' : ''})`).join('; ')}`,
+    ...(s.step === 'gate' && warning(s) ? [`${warning(s)} Ask the person which: "${s.judged.level}" or "mid".`] : []),
     ...(live.length ? ['Right now:', ...live] : []),
     ...(s.decided.size ? ['Decided:', ...decisions(s.decided).map((d) => `  ${first(d, 240)}`)] : []),
     ...(s.asks ? ['Asked you:', ...events.filter((e) => e.verb === 'ASK' && e.to === 'you').slice(-2).map((e) => `  ${first(e.text, 400)}`), `Answer with: sabha say ${id} "..."`] : []),

@@ -46,6 +46,7 @@ const steps = {
     return 'SAY>you all is done\n---\nThe full answer';
   },
   'YOUR TASK': () => {
+    if (/shy job/.test(memory) && !/Try it first/.test(memory)) return 'STUCK>all #1 I cannot edit in this turn';
     if (/slow job/.test(memory) && !/use tabs/.test(memory)) {
       if (mayWrite) fs.writeFileSync('before-interrupt.txt', 'first attempt');
       Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 25_000);
