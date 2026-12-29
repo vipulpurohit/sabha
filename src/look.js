@@ -76,7 +76,7 @@ export async function pictures(file, to, bin = browser()) {
       await new Promise((r) => setTimeout(r, 1500));
       // once through the page, so that what loads or appears on scrolling is in the pictures
       await js(`(async () => { for (let y = 0; y < Math.min(document.documentElement.scrollHeight, 20000); y += 700) { scrollTo({ top: y, behavior: 'instant' }); await new Promise((r) => setTimeout(r, 80)); } scrollTo({ top: 0, behavior: 'instant' }); await new Promise((r) => setTimeout(r, 300)); })()`);
-      const seen = await js(`({ tall: document.documentElement.scrollHeight, sideways: document.documentElement.scrollWidth > ${width}, broken: [...document.images].filter((i) => !i.naturalWidth && !i.closest('details:not([open])')).length })`);
+      const seen = await js(`({ tall: document.documentElement.scrollHeight, sideways: document.documentElement.scrollWidth > ${width}, broken: [...document.images].filter((i) => i.getAttribute('src') && !i.naturalWidth && !i.closest('details:not([open])')).length })`);
       for (let k = 0; k < most && k * height < seen.tall; k++) {
         const { data } = await call('Page.captureScreenshot', { format: 'png', captureBeyondViewport: true, clip: { x: 0, y: k * height, width, height: Math.min(height, seen.tall - k * height), scale: 1 } });
         files.push(`look-${name}-${k + 1}.png`);

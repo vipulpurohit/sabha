@@ -63,7 +63,7 @@ function delivered(c) {
       const from = log.findLast((e) => e.n < t.n && e.thread === own && ['TURN', 'LOST'].includes(e.verb))?.at ?? 0;
       const got = calls.filter((x) => x.own === own && x.at >= from && x.at <= t.at).flatMap(numbers); // one turn may retry a refusal in the same run
       assert.ok(got.every((n) => n > before), `${own} got nothing again that it read before ${before}`);
-      const owed = log.filter((e) => e.n > before && e.n <= t.seen && e.text && !['RATE', 'TIP', 'ERROR', 'STEP'].includes(e.verb) && !(e.who === t.agent && !!e.apart === !!t.apart));
+      const owed = log.filter((e) => e.n > before && e.n <= t.seen && e.text && !['RATE', 'TIP', 'ERROR', 'STEP', 'WEIGH'].includes(e.verb) && !(e.who === t.agent && !!e.apart === !!t.apart));
       for (const e of owed) assert.ok(got.includes(e.n), `${own} got message ${e.n} (${e.who} ${e.verb}) in the turn that read up to ${t.seen}`);
       before = t.seen;
     }
@@ -74,30 +74,34 @@ describe('sabha', { concurrency: 4 }, () => {
   const ORDER = ['--order', 'codex,gemini,claude'];
   const steps = (c) => verbs(c.log(), 'STEP').map((e) => e.step);
 
-  test('one drafts, one improves, one builds, all check once, the first fixes once and reports', async () => {
+  test('one drafts, one improves, one builds, all check once, the first fixes once and reports, and all weigh the ideas', async () => {
     const c = computer(all);
     const first = await c.run('build me something', ...ORDER);
     assert.equal(first.code, 0, first.err);
     const [id] = c.ids();
-    assert.match(first.out, /Codex drafts, Gemini improves, Claude builds; all check, and Codex fixes and reports/);
+    assert.match(first.out, /Codex drafts, Gemini improves, Claude builds; all check and weigh, and Codex fixes and reports/);
+    assert.match(first.out, /✓ +6\.7 +photos: a big one of each bike ◆ 10 ● 8\.7 ▲ 1\.3\n +✗ +1\.3 +slider/, 'one member alone cannot drop an idea');
     assert.match(first.out, /Approve this plan\?/);
     assert.doesNotMatch(first.out, /\$uq/, 'the person reads the meaning, not the shorthand');
     assert.equal(fs.existsSync(path.join(c.project, 'out.txt')), false, 'nothing is written before the approval');
-    assert.deepEqual(c.calls().filter((x, k, a) => a.findIndex((y) => y.me === x.me) === k).map((x) => x.me), ['codex', 'gemini'], 'the builder costs nothing before the approval');
+    assert.deepEqual(c.calls().filter((x, k, a) => a.findIndex((y) => y.me === x.me) === k).map((x) => x.me), ['codex', 'gemini', 'claude']);
     assert.ok(c.calls().every((x) => !x.mayWrite));
 
     await c.run('say', id, 'ok');
     await c.until(() => c.log().at(-1).step === 'wait', 'the end');
     const log = c.log();
-    assert.deepEqual(steps(c), ['draft', 'improve', 'gate', 'work', 'look', 'finish', 'wait']);
-    assert.deepEqual(verbs(log, 'TURN').map((e) => e.agent).filter((_, k) => ![3, 4, 5].includes(k)), ['codex', 'gemini', 'claude', 'codex'], 'one after the other');
-    assert.deepEqual(verbs(log, 'TURN').map((e) => e.agent).slice(3, 6).sort(), all, 'and everybody checks');
+    assert.deepEqual(steps(c), ['draft', 'improve', 'weigh', 'gate', 'work', 'look', 'weigh', 'finish', 'wait']);
+    const turns = verbs(log, 'TURN').map((e) => e.agent);
+    assert.deepEqual([0, 1, 5, 12].map((k) => turns[k]), ['codex', 'gemini', 'claude', 'codex'], 'one after the other');
+    for (const k of [2, 6, 9]) assert.deepEqual(turns.slice(k, k + 3).sort(), all, 'everybody weighs, checks and weighs');
+    assert.deepEqual(verbs(log, 'WEIGHED').map((e) => e.ideas.map((f) => [f.id, f.score, f.stays, f.close])), [[['F1', 6.7, true, false], ['F2', 1.3, false, false]], [['P1', 9, true, false]]]);
     assert.deepEqual(verbs(log, 'REVIEW').map((r) => [r.by, r.ok, r.found]), [['gemini', false, 1]], 'there is no second check');
     assert.equal(fs.readFileSync(path.join(c.project, 'out.txt'), 'utf8'), 'made by a fake\na line for gemini\n', 'the fix is in the file');
     const [task] = verbs(log, 'TASK');
     assert.deepEqual([task.to, task.kind, task.edit, task.see], ['claude', 'code', true, 'gemini-1'], 'the builder gets the improved spec');
     const build = c.calls().find((x) => x.input.includes('YOUR TASK #1'));
     assert.match(build.input, /see:gemini-1/);
+    assert.match(build.input, /WEIGHED|left out: F2 slider/);
     const check = c.calls().find((x) => x.me === 'codex' && x.input.includes('CHECK THE RESULT'));
     assert.match(check.input, /Observed paths .*\+out\.txt/);
     assert.match(check.input, /RATE>claude #1/);
@@ -115,7 +119,9 @@ describe('sabha', { concurrency: 4 }, () => {
     assert.match(fs.readFileSync(path.join(c.project, `report-${id}.md`), 'utf8'), /### What was decided\n\n- Photos: real ones, because gemini is right \(changed; before: none, because we have none\)\n/);
     assert.match((await c.run('show', id, verbs(log, 'SAY')[0].see)).out, /The full answer/);
     const m = JSON.parse((await c.run('metrics', id)).out);
-    assert.deepEqual([m.turns, m.decisions, m.changed, m.makers, m.reviews, m.defects], [7, 2, 1, 1, 1, 1]);
+    assert.deepEqual([m.turns, m.decisions, m.changed, m.makers, m.reviews, m.defects], [13, 2, 1, 1, 1, 1]);
+    assert.deepEqual(m.ideas, { weighed: 3, stay: 2 });
+    assert.match(fs.readFileSync(path.join(c.project, `report-${id}.md`), 'utf8'), /- Left out, 1\.3: slider: a moving banner \(/);
     assert.ok(m.phases.thinking.total > 0 && m.phases.making.total > 0 && m.phases.checking.total > 0 && m.phases.rework.total > 0);
     await c.run('rate', id, '2', '#1');
     assert.match((await c.run('chart')).out, /claude-fake-1 · default\s+2\.0\?/, 'the rating of the person wins');
@@ -131,16 +137,80 @@ describe('sabha', { concurrency: 4 }, () => {
     assert.deepEqual(steps(small), ['draft', 'work', 'look', 'finish', 'wait']);
     assert.equal(verbs(small.log(), 'TURN').length, 4, 'one colleague checks it');
     assert.deepEqual(steps(question), ['draft', 'wait']);
-    assert.deepEqual(steps(talk), ['draft', 'improve', 'work', 'look', 'finish', 'wait']);
+    assert.deepEqual(steps(talk), ['draft', 'improve', 'weigh', 'work', 'look', 'weigh', 'finish', 'wait']);
     assert.ok(talk.calls().every((x) => !x.mayWrite), 'talk only changes no files');
-    assert.deepEqual(steps(two), ['draft', 'work', 'look', 'finish', 'wait']);
+    assert.deepEqual(steps(two), ['draft', 'weigh', 'work', 'look', 'finish', 'wait']);
     assert.equal(verbs(two.log(), 'TASK')[0].to, 'codex');
+  });
+
+  test('what can mean two things is asked first, once, and the answer reaches the one who asked', async () => {
+    const c = computer(all);
+    const { out } = await c.run('build a bank page, second doubt', ...ORDER);
+    const [id] = c.ids();
+    assert.match(out, /Codex +asks +→ you: Which bank: money or river\?[^]*Answer with: sabha say/);
+    assert.equal(c.calls().length, 1, 'nobody works on a guess');
+    assert.match((await c.run('status', id)).out, /waiting for your answer[^]*Which bank/);
+    await c.run('say', id, '@codex the river');
+    await c.until(() => verbs(c.log(), 'ASK').length === 2 && c.log().at(-1).step === 'wait', 'the question of the second');
+    assert.ok(c.calls().some((x) => x.me === 'codex' && /the river[^]*YOU ARE FIRST[^]*cannot be asked/.test(x.input)), 'and nobody asks twice');
+    await c.run('big');                                                      // typed in the same folder: it answers, and starts nothing new
+    await c.until(() => c.log().at(-1).step === 'gate', 'the plan');
+    assert.equal(c.ids().length, 1);
+    assert.deepEqual(steps(c), ['draft', 'wait', 'draft', 'improve', 'wait', 'improve', 'weigh', 'gate']);
+    await c.run('say', id, 'ok');
+    await c.until(() => verbs(c.log(), 'SAY').length, 'the result');
+    delivered(c);
+    const alone = computer(all);
+    await alone.run('build a bank page', '--yes');
+    assert.equal(verbs(alone.log(), 'ASK').length, 0, '--yes means no questions');
+  });
+
+  test('one level sets model and effort of everybody, and with auto the first one says which', async () => {
+    const c = computer(all);
+    await c.run('build me something', '--level', 'auto');
+    const id = c.ids()[0];
+    const level = verbs(c.log(), 'LEVEL');
+    assert.deepEqual(level.map((e) => [e.level, e.models.codex, e.models.gemini]), [['mid', { model: 'sol', level: 'medium' }, { level: 'low' }], ['high', { model: 'sol', level: 'high' }, { level: 'high' }]]);
+    assert.match(level[1].text, /^high, chosen for this task \(many parts to join\): Claude opus high, Codex sol high, Gemini high$/);
+    const used = () => verbs(c.log(), 'TURN').map((e) => `${e.cli} ${e.asked ?? '-'} ${e.level}`);
+    assert.match(used()[0], / (medium|low)$/, 'the draft is made before anybody knows');
+    assert.ok(used().slice(1).every((x) => x.endsWith(' high')), used().join());
+    assert.ok(c.calls().every((x) => !/SIZE>|chosen for this task/.test(x.input.split('NEW MESSAGES')[1]?.split('YOU ARE')[0] ?? '')), 'costs the others no words');
+    assert.match((await c.run('status', id)).out, /opus, high effort/);
+    const fixed = computer(all);
+    await fixed.run('set', 'level=low');
+    await fixed.run('a tiny job', '--team', 'claude,codex/astra@high', '--yes');
+    const asked = verbs(fixed.log(), 'TURN').map((e) => `${e.cli} ${e.asked} ${e.level}`);
+    assert.deepEqual([...new Set(asked)].sort(), ['claude haiku low', 'codex astra high'], 'who has an own model keeps it');
+    assert.ok(!fixed.calls().some((x) => /SIZE>/.test(x.input)), 'nobody is asked when the level is fixed');
+    assert.match((await fixed.run('set', 'level=best')).err, /level is one of own, auto, low, mid, high, xhigh/);
+  });
+
+  test('nothing starts among the own files of the person by accident, and the folder can be named', async () => {
+    const c = computer(all);
+    const own = c.env.HOME = c.env.USERPROFILE = fs.realpathSync(c.project);
+    const stopped = await c.run('build me something', '--yes');
+    assert.match(stopped.err, /not a project folder[^]*sabha --folder/);
+    assert.equal(fs.existsSync(path.join(c.env.SABHA_HOME, 'sessions')), false);
+    assert.match((await c.run('a tiny job', '--yes', '--folder', '~/none')).err, /There is no folder .*none/);
+    fs.mkdirSync(path.join(own, 'shop'));
+    await c.run('a tiny job', '--yes', '--folder', '~/shop');
+    assert.equal(c.log()[0].cwd, path.join(own, 'shop'));
+    assert.ok(fs.existsSync(path.join(own, 'shop', 'out.txt')));
+  });
+
+  test('the last word can go to a fourth in the order, who may be anybody', async () => {
+    const c = computer(all);
+    const { out } = await c.run('build me something', '--order', 'codex,gemini,claude,claude', '--yes');
+    assert.match(out, /Codex drafts, Gemini improves, Claude builds; all check and weigh, and Claude fixes and reports/);
+    assert.equal(verbs(c.log(), 'SAY')[0].who, 'claude');
   });
 
   test('without a word from the person each still gets one part, and a wrong order is refused', async () => {
     const c = computer(all);
     await c.run('build me something', '--yes');
     assert.deepEqual([...verbs(c.log(), 'LEAD')[0].line].sort(), all);
+    assert.match((await c.run('new', 'more', '--order', 'codex,claude,gemini,claude,codex')).err, /at most 4 members/);
     assert.match((await c.run('new', 'more', '--order', 'codex,nobody')).err, /nobody is in the order but not in the team/);
   });
 
@@ -211,12 +281,12 @@ describe('sabha', { concurrency: 4 }, () => {
     const middle = steps(c).length;
     await c.run('say', id, 'now a big one');
     await c.until(() => verbs(c.log(), 'SAY').length === 4 && c.log().at(-1).step === 'wait', 'the big wish');
-    assert.deepEqual(steps(c).slice(middle), ['plan', 'draft', 'improve', 'work', 'look', 'finish', 'wait']);
+    assert.deepEqual(steps(c).slice(middle), ['plan', 'draft', 'improve', 'weigh', 'work', 'look', 'weigh', 'finish', 'wait']);
   });
 
   test('a member that fails is replaced and the work goes on', async () => {
     const c = computer(all, { FAKE_FAILS: 'claude' });
-    const r = await c.run('build me something', ...ORDER, '--yes');
+    const r = await c.run('a tiny job', ...ORDER, '--yes');
     const failure = verbs(c.log(), 'LOST').find((e) => e.agent === 'claude');
     assert.equal(failure.reason, 'provider');
     assert.equal(failure.unmetered, 'missing');

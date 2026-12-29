@@ -26,7 +26,7 @@ Press Enter instead, and everybody takes part. Their scores so far decide who do
 To use the same team every time:
 
 ```bash
-sabha team                                      # the AI tools found on this computer
+sabha team                                      # choose the AIs, models and effort; shows how much of each limit is used
 sabha set "codex leads, claude opus on high"
 ```
 
@@ -40,26 +40,59 @@ sabha "what you want" --team claude/opus@high,codex@max --lead codex --yes
 |---|---|
 | `--team claude/opus@high,codex` | members, each with model and effort if you like: `low`, `medium`, `high`, `xhigh`, `max` |
 | `--lead codex` | who drafts the plan, and at the end fixes and reports |
-| `--order codex,gemini,claude` | who drafts, who improves and who builds |
+| `--level auto` | one level for all: `low`, `mid`, `high`, `xhigh`, `auto` or `own` |
+| `--order codex,gemini,claude,codex` | who drafts, improves, builds, and has the last word |
+| `--folder ~/my-project` | where the team works and puts its files |
 | `--talk` | only discuss, change no files |
-| `--yes` | start without asking you to approve the plan |
+| `--yes` | ask you nothing: no questions and no approval |
 
-`sabha set lead=codex` keeps one of them for every time: `team`, `lead`, `order`, `talk`, `auto`, `score`, and `wishes` for how the team should work.
+`sabha set lead=codex` keeps one of them for every time: `team`, `lead`, `order`, `level`, `talk`, `auto`, `score`, and `wishes` for how the team should work.
 
-**To make it cheaper:** fewer members and lower effort. With three members a new piece of work takes seven turns, from the limits of your own plans.
+**Choosing the team.** Before a new piece of work, and with `sabha team`, you see one row for each AI. `↑↓` picks the AI, `←→` sets how much it thinks, `M` opens the list of its models, `Space` takes it in or out, and `W` lets you say it in your own words. Each model shows only the efforts it has. "Default" leaves the choice to the tool itself. Two members of the same tool, such as opus and sonnet, are written: `sabha set team=claude/opus,claude/sonnet`.
+
+**The folder.** The team works in the folder you are in and puts its files there. `--folder ~/my-project`, or `-C`, names another one, for every command. In your home folder, Desktop, Documents or Downloads sabha warns you before new work starts, as the members could read everything in it.
+
+**One level for all.** The first row of that screen, "All together", sets model and effort of everybody in one go with `←→`:
+
+| Level | Model of each AI | Effort |
+|---|---|---|
+| `own` | as each tool is set | as each tool is set |
+| `low` | its small one | low |
+| `mid` | its usual one | medium |
+| `high` | its usual one | high |
+| `xhigh` | its largest one | xhigh |
+| `auto` | by the task | by the task |
+
+With `auto` the member that drafts starts at `mid`, says how hard the task is and why, and from then on everybody works at that level. It costs no extra turn. You see the level and the reason before you approve the plan, and `/set level=mid` changes it. A new request is judged anew. A member with a model or effort of its own keeps it.
+
+sabha finds the size of a model in the tool's own description of it, so new models are found by themselves. Gemini gives no descriptions: there the level changes only the effort. In a script it is `--level auto`; for every time, `sabha set level=auto`.
+
+**Which AI tools it finds.** Claude, Codex and Gemini take part by themselves. Qwen Code and GitHub Copilot are in the list too, but switched off: they are connected from their documentation and were never tried, so they plan and check but change no files. Others, such as OpenCode, Cursor or Ollama, are named if they are on your computer; [Add another AI](#add-another-ai) says how to connect them.
+
+**Your tasks.** `sabha ls` shows them with the last news first: ▲ needs you, ● working, ■ stopped, ✓ finished. Choose with `↑↓`, type to search, `Enter` opens. `join`, `stop`, `approve` and `move` show the same list when you give no name; the others take the latest task in the folder.
+
+**Limits.** sabha asks each tool how much of its 5 hours and its week is used. That costs no tokens. Claude needs version 2.1.358 or newer for this.
+
+**To make it cheaper:** fewer members and lower effort. With three members a new piece of work takes 13 turns, six of them only a few numbers, from the limits of your own plans.
 
 ## How they work
 
 One after the other, on one thing:
 
-1. **Draft.** The first member looks up what matters and writes a short spec.
-2. **Improve.** The second checks it, cuts what is too much and writes it again, better.
-3. **Your `ok`.** You see the plan and the decisions. Nothing has been built yet.
-4. **Correct and build.** The third reads the spec once more, corrects it and makes everything: material, text and code.
-5. **Check.** Everybody looks at the result at the same time, with at most three points each. For a web page sabha takes pictures of it, desktop and phone, and measures broken images, sideways scrolling and script errors.
-6. **Fix and report.** The first member takes over the points that make it better, fixes them and reports. That is the end: there is no second check, and the report says what is not checked.
+1. **Ask.** If your request can mean two things that lead to different results, they ask you before anything else. Each question is asked once.
+2. **Draft.** The first member looks up what matters and writes a short spec with the parts it wants in it.
+3. **Improve.** The second checks it, adds what is missing and writes it again, better.
+4. **Weigh.** Everybody weighs every part at the same moment, see below.
+5. **Your `ok`.** You see the plan, the decisions and the weights. Nothing has been built yet. Say `keep the slider` and it stays.
+6. **Correct and build.** The third reads the spec once more, corrects it and makes everything: material, text and code.
+7. **Check.** Everybody looks at the result at the same time, with at most three points each. For a web page sabha takes pictures of it, desktop and phone, and measures broken images, sideways scrolling and script errors.
+8. **Weigh, fix and report.** The points are weighed in the same way. One member, the first unless you name another, does what stays and reports. That is the end: there is no second check, and the report says what is not checked.
 
-A question is answered at once. A small change skips step 2, and one colleague checks it. With two members the second corrects and builds. In a team of four or more, the others only check.
+**How ideas are weighed.** Each member gives each idea a weight from 0 to 5 (how much better the result gets) and a priority from 1 to 3 (could, should, must), without seeing the others' numbers and in an order of its own. sabha makes one number of it, 10 at most, in which the weight counts twice as much as the priority. The average decides: from 5 on, the idea stays. An idea close to 5 is marked as a close call; those are the ones worth a look from you. The numbers are on the screen and in the report.
+
+**Who does what.** `--order codex,gemini,claude,claude` names who drafts, improves, builds, and has the last word: fixes and reports. A member may be named twice.
+
+A question is answered at once. A small change goes from the draft to the building, and one colleague checks it. With two members the second corrects and builds. In a team of four or more, the others only check.
 
 What you say afterwards goes to the first member. It answers, gives out a small task, or takes a big wish through all the steps again.
 
@@ -68,6 +101,8 @@ If you left something open, the team uses a believable sample and tells you what
 The pictures need Chrome, Edge or Chromium on your computer. Without one the check goes by the files, and the report says so.
 
 ## While they work
+
+Nobody holds up the others for long. One step may take 4 minutes, and all fetching of a turn (searches, pages, downloads) 3 minutes together. Then sabha stops the member and sends it back to the same conversation to go on with what it has. After the third time in one turn it is out, and a colleague takes over. Only a research task may fetch for longer.
 
 A one-line heading shows the current goal and who is taking over. For example, `Codex → Claude · work on #1` means Claude is building what Codex asked for. When one single step takes longer than a minute, its own time stands beside it, so you see what everybody waits for. Use `/more` for the full exchange and `/log` for failure details.
 

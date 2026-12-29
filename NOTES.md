@@ -6,7 +6,6 @@ Problems found while using sabha for real work, most important first. `sabha ins
 
 | # | Problem | What should happen |
 |---|---|---|
-| 1 | **A session starts in any folder, even the home folder.** The members could then look through all the person's files, and one did search there. | Started in the home folder, ask for a project folder and offer to create it. |
 | 2 | **An open window keeps running the old version after an update.** | Say in the window that a newer version is installed and how to reopen it. |
 | 3 | **`/font` is forgotten** when the window closes. | Remember the size, if the person wants that. |
 | 4 | **The files under Releases are still 0.1.1.** | Publish a new release after the next round of fixes. |
@@ -21,6 +20,18 @@ Not tested yet: pasting in a real Windows or Linux terminal, and the MCP connect
 
 | Version | Problem |
 |---|---|
+| 0.5.0 | Asked for a "bike dealer", the team made a page for bicycles; the person meant motorbikes. What can mean two things is asked first |
+| 0.5.0 | One member fetched photos for five minutes in many short steps while the others waited; the limits counted only single commands, and Claude moved a command that ran out of time to the background and waited on. sabha times it itself for every member: 4 minutes for a step, 3 for all fetching of a turn, then it goes on with what it has |
+| 0.5.0 | Model and effort had to be set for each AI one by one, and only three tools were known. One level for all, `auto` by how hard the task is, Qwen and Copilot in the list, other tools named |
+| 0.5.0 | A session started in any folder, even the home folder, where the members could look through all the person's files. sabha warns and asks for a project folder; `--folder` names one |
+| 0.5.0 | Weight times priority made good ideas with a low priority disappear, and "the team is split" pointed at the wrong ideas. The two are added now, and what is near the limit is a close call |
+| 0.5.0 | Codex counted as used up at 1% of its limit: 1 was read as "all of it". Its percent are percent now |
+| 0.5.0 | The limits were what an old run had left in the log, and Claude's 5 hours were missing. All three tools are asked directly, which costs no tokens |
+| 0.5.0 | `sabha ls` was a wall of text: nobody could see what runs and what waits. It is a table with mark, word and colour, to choose from with the arrow keys; other commands offer the same list when no name is given |
+| 0.5.0 | Model and effort could only be typed. They are chosen from a list, with the efforts each model has |
+| 0.5.0 | A stopped Claude turn counted as no tokens, as Claude gives the sum only at the end: 1.5 of 1.7 million were missing. Each call is counted as it comes |
+| 0.5.0 | The screen kept showing the last step while a member was thinking or writing, so it looked stuck |
+| 0.5.0 | The best idea of the check, photos of the bikes, was dropped by the one member with the last word. All members weigh all ideas now, and the average decides |
 | 0.4.0 | A team took 32 minutes and nine times the tokens of Claude alone, without a better page. Research, proposals, votes, plan checks, repeated reviews and a round of scores are gone. Now one drafts, one improves, one corrects and builds, all check once, the first fixes and reports |
 | 0.4.0 | One member fetched pictures for 17 minutes while the others waited for its material, and the person saw only that it worked. One member makes everything, a command ends after 3 minutes at most (Claude), and a long step shows its own time |
 | 0.4.0 | Nobody saw the finished page, as browsers crash in the sandboxes. sabha takes the pictures and measures what is broken |

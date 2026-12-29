@@ -1,47 +1,52 @@
 // The team at work on one session, one after the other: the first drafts the spec → the second improves it → the third corrects it and
-// builds → everybody checks the result once → the first fixes and reports. There is one check and one fix, never a second round.
+// builds → everybody checks the result once → one fixes and reports. There is one check and one fix, never a second round. What goes into
+// the plan and into the fix is weighed by all. When the request can mean two things, they ask the person before anything else.
 // Everything is read back from the log, so a session that was stopped, or whose runner died, goes on where it was.
 import fs from 'node:fs';
 import path from 'node:path';
 import pkg from '../package.json' with { type: 'json' };
 import { baseline, usage } from './usage.js';
-import { available, run, team } from './agents.js';
+import { ALL_LEVELS, atLevel, available, run, team, usual } from './agents.js';
 import { insights, insightsText, request, saveReport } from './report.js';
 import { exactNames, KINDS, kindOf, mine, record, results, shared, table } from './scores.js';
 import { config, diary, dir, HOME, lock, post, read, readNote, unlock, writeLive, writeNote } from './store.js';
 import { snapshot, changeSummary, lookStep } from './review.js';
 import { page, pictures } from './look.js';
 import { fileSummary } from './search.js';
+import { ideas, MOST, outcome, weigh, weighStep } from './weigh.js';
 import { decide, definition, GRAMMAR, parse, write } from './sutra.js';
 
 const WAVES = 6;                    // how often the lead may hand out more work for one request
 const TALK = ['IDEA', 'FACT', 'ASK', 'ANS', 'OK', 'NO', 'DEF'];
 const SAMPLE = 'If YOU left something open, choose a believable sample, finish the job with it and tell YOU what is made up. Never leave blanks.';
-const PACE = `Work fast. Do at the same time what does not depend on each other. No command may take longer than 2 minutes. A source that is slow or
+const PACE = `Work fast. Do at the same time what does not depend on each other. No command may take longer than 2 minutes, and all
+fetching of a turn together no longer than 3: then sabha stops you, as the others wait. A source that is slow or
 refuses you gets no third try: take another, or do without. Fetch only what you will use.`;
 export const SETTINGS = {
   team: 'who takes part: a list of cli, cli/model or cli/model@level',
   lead: 'the member that drafts, and at the end fixes and reports',
-  order: 'who drafts, who improves and who builds, such as codex,gemini,claude',
+  order: 'who drafts, who improves, who builds, and who fixes and reports at the end, such as codex,gemini,claude,codex',
+  level: 'one level for every AI without its own model or effort: low, mid, high, xhigh; auto = the first one says how hard the task is; own = as each tool is set',
   talk: 'yes = only discuss, change no files',
-  auto: 'yes = start work without asking you to approve the plan',
+  auto: 'yes = start work without asking you anything: neither questions nor your approval of the plan',
   score: 'no = do not rate each other\'s work',
   wishes: 'how the team should work, in your own words',
 };
 
 /** Where a session stands, from its log. */
 export function fold(events) {
-  const s = { step: 'wait', stepAt: 0, round: 0, wave: 0, set: {}, lead: null, tasks: new Map(), threads: {}, seen: {}, turns: {}, spoke: {}, out: {}, heard: 0, defs: {}, said: [], asked: null, aside: null, made: new Set(), goalAt: 0, question: null, decided: new Map(), line: [] };
+  const s = { step: 'wait', stepAt: 0, round: 0, wave: 0, set: {}, lead: null, tasks: new Map(), threads: {}, seen: {}, turns: {}, spoke: {}, out: {}, heard: 0, defs: {}, said: [], asked: null, aside: null, made: new Set(), goalAt: 0, question: null, decided: new Map(), line: [], final: null, asks: null, points: false, power: null, judged: null };
   for (const e of events) {
     e.made?.forEach((f) => s.made.add(f));
     if (e.verb === 'START') Object.assign(s, { cwd: e.cwd, root: e.root, at: e.at });
     else if (e.verb === 'FOLDER') Object.assign(s, { cwd: e.cwd, root: e.root, threads: {}, made: new Set(e.brought) }); // some tools keep a conversation per folder, so all start anew from the log
     else if (e.verb === 'STEP') {
       Object.assign(s, { step: e.step, stepAt: e.n, round: e.round ?? 0, wave: e.wave ?? 0, heard: e.upto ?? s.heard });
+      Object.assign(s, { asks: e.asks ?? null, points: !!e.points });
       if (['open', 'draft'].includes(e.step)) s.opened = true;           // open: before 0.4.0
       s.about = e.asked;
       s.begins = !!e.goal;
-      if (e.goal) Object.assign(s, { goalAt: e.n, decided: new Map() });
+      if (e.goal) Object.assign(s, { goalAt: e.n, decided: new Map(), judged: null });
       if (e.step === 'plan') s.asked = null;
       if (e.step === 'wait') s.approved = false;
     } else if (e.verb === 'TURN') {
@@ -57,9 +62,13 @@ export function fold(events) {
     else if (e.verb === 'SET') {
       s.set[e.key] = e.value;
       if (e.key === 'lead') s.lead = e.value === 'vote' ? null : e.value;
-      if (e.key === 'order') s.lead = e.value.split(',')[0].trim();
-    } else if (e.verb === 'LEAD') Object.assign(s, { lead: e.to, line: e.line ?? s.line });
-    else if (e.verb === 'APPROVE') s.approved = true;
+      if (e.key === 'order' && e.value) s.lead = e.value.split(',')[0].trim();
+    } else if (e.verb === 'LEAD') Object.assign(s, { lead: e.to, line: e.line ?? s.line, final: e.final ?? s.final });
+    else if (e.verb === 'LEVEL') s.power = e;
+    else if (e.verb === 'SIZE') {
+      const [, level, why] = /^(low|mid|medium|high|xhigh)\b[\s:,.–-]*(.*)$/i.exec(e.text) ?? [];
+      if (level) s.judged = { n: e.n, level: level.toLowerCase().replace('medium', 'mid'), why };
+    } else if (e.verb === 'APPROVE') s.approved = true;
     else if (e.verb === 'MSG') {
       s.said.push(e);
       if (e.who === 'you') s.question = null;
@@ -86,12 +95,19 @@ export function fold(events) {
 
 /** A setting: what was said in this session, else the usual choice from the config. */
 export const setting = (s, key, cfg = config()) => s.set[key] ?? cfg[key];
+
+/** The level for all, if there is one. */
+const levelFor = (s, cfg) => ((level) => (level === 'own' ? undefined : level))(setting(s, 'level', cfg));
+
+/** The members of a session, with the models and efforts of its level. */
+export const membersOf = (s, cfg, clis) => team(setting(s, 'team', cfg), clis, levelFor(s, cfg) ? s.power?.models : {});
 const yes = (v) => /^(yes|true|on|1)$/i.test(String(v ?? ''));
 
 export function checkSetting(key, value, clis) {
   if (!Object.hasOwn(SETTINGS, key)) throw new Error(`There is no setting "${key}". Settings: ${Object.keys(SETTINGS).join(', ')}`);
   if (key === 'team') team(value, clis);
-  if (key === 'order' && !/^[\w-]+(\s*,\s*[\w-]+)*$/.test(value)) throw new Error('order is a list of members, such as codex,gemini,claude');
+  if (key === 'order' && !/^[\w-]+(\s*,\s*[\w-]+){0,3}$/.test(value)) throw new Error('order is a list of at most 4 members: who drafts, improves, builds, and fixes at the end; such as codex,gemini,claude,codex');
+  if (key === 'level' && !ALL_LEVELS.includes(value)) throw new Error(`level is one of ${ALL_LEVELS.join(', ')}`);
   if (['talk', 'auto', 'score'].includes(key) && !/^(yes|no)$/.test(value)) throw new Error(`${key} is yes or no`);
 }
 
@@ -115,34 +131,49 @@ Notes folder: ${notes} (see:name is the file name.md in it)${files ? `\n${files}
 ${GRAMMAR}`;
 }
 
-const draftStep = (next, talk) => `YOU ARE FIRST: write the spec for what YOU asked. ${next.length ? `After you, ${next.join(', then ')}.` : 'After it you build it yourself.'} Change no files now.
+const askStep = (may) => (may ? `FIRST ask yourself what YOU can mean. If a word has two meanings, or something is left open that only taste or knowledge of YOU can settle,
+and the answer would change the whole result, do not guess and do not research yet: send only
+  ASK>you the question in simple words, with the 2 or 3 choices in it
+at most 2 such lines and nothing else. What does not change the whole result you decide yourself.`
+  : 'YOU cannot be asked, or have been asked already: take the most likely meaning, and name it in your PLAN if there was a doubt.');
+
+const sizeStep = `Say how hard this is, as it sets the model and effort of everybody from here on:
+  SIZE>all mid why, in at most 12 words
+low: small, with one obvious way. mid: usual work. high: many parts, or easy to get wrong. xhigh: nobody knows the way yet, or a mistake
+costs a lot. Take the lowest that will do: each step up costs YOU much more.`;
+
+const draftStep = (next, talk, may, size) => `YOU ARE FIRST: write the spec for what YOU asked. ${next.length ? `After you, ${next.join(', then ')}.` : 'After it you build it yourself.'} Change no files now.
+${askStep(may)}
 Look into the project folder if it matters. Look up on the web only what the result depends on: how the best of this kind are done, what the
 people it is for expect, where the material comes from. ${PACE}
 Then send:
   PLAN>all kind:code${talk ? '' : ' +edit'} what will be made, in one or two lines
     kind: one of ${KINDS.filter((k) => k !== 'talk').join(', ')}${talk ? '. The person wants talk only: the result is a text, no files change' : '; +edit if files must be made or changed'}
+  FEAT>all name: what it gives YOU      one for each part that could also be left out, at most 8. Everybody weighs them after you
   DEC>all topic: what is decided, and why      for the few choices that shape the result
 then a line with --- and the spec, at most 600 words: who it is for, the one idea that lifts it above the usual, what is in it, what is
 left out on purpose, the material with its links, and how to tell that it is done. Say what it should achieve and leave the maker the how.
 ${SAMPLE}
 Shorter ways: a question or something to talk over needs no spec, so answer with SAY>you, and after --- the full answer. A change with one
-obvious way gets SMALL>all besides the PLAN; then it is built at once. If you cannot go on without a decision only the person can make: ASK>you.`;
+obvious way gets SMALL>all besides the PLAN; then it is built at once.${size ? `\n${sizeStep}` : ''}`;
 
-const improveStep = (first, see, next, talk) => `YOU ARE SECOND: check and improve the spec of ${first}${see ? ` (see:${see})` : ''}. ${next} builds from what you write. Change no files now.
-Read it as the person who will get the result. What is wrong, missing or only the safe choice? What is too much? Cut what does not earn its
-place: a crowded result is worse than a simple one. Look up only what is doubtful. ${PACE}
-Then send PLAN>all kind:code${talk ? '' : ' +edit'} the plan as it is now, DEC>all topic: for each decision you change, and why; then a line with --- and the
+const improveStep = (first, see, next, talk, may) => `YOU ARE SECOND: check and improve the spec of ${first}${see ? ` (see:${see})` : ''}. ${next} builds from what you write. Change no files now.
+${may ? 'If the spec rests on a guess about what YOU mean, and another meaning would change the whole result, send only ASK>you the question with\nthe 2 or 3 choices in it.\n' : ''}Read it as the person who will get the result. What is wrong, missing or only the safe choice? What is too much? A crowded
+result is worse than a simple one. Look up only what is doubtful. ${PACE}
+Then send PLAN>all kind:code${talk ? '' : ' +edit'} the plan as it is now; FEAT>all name: only for parts you add or
+change, at most 4 (you remove none: everybody weighs them next); DEC>all topic: for each decision you change, and why; then a line with --- and the
 whole spec again with your improvements in it, at most 600 words. It replaces the first one.`;
 
-const finishStep = (points, edit, seen, talk) => `YOU FINISH THIS. ${points ? `Everybody has checked the result once; their points are above. Now it is your turn, and nobody checks after you.
-Look at the result yourself and hold it against what YOU asked. Take over the points that make it better and leave out the others: you
-decide. ${edit ? 'Make the fixes in the files, and test them. Do not start again from the beginning.' : `Put the improvements into the full answer${talk ? '; no files change' : ''}.`}
+const finishStep = (points, edit, seen, talk) => `YOU FINISH THIS. ${points ? `Everybody has checked the result once and weighed the points; see WEIGHED above. Now it is your turn, and nobody checks after you.
+Look at the result yourself and hold it against what YOU asked. What stays was decided by all: do every
+point that stays, the highest first, and leave out the others. Only if one turns out to be wrong or impossible, leave it out with
+NO>all and the reason. ${edit ? 'Make the fixes in the files, and test them. Do not start again from the beginning.' : `Put the improvements into the full answer${talk ? '; no files change' : ''}.`}
 ${PACE}` : 'The result is made and nobody found anything to fix. Change nothing.'}
 ${seen ? `${seen}\n` : ''}Then report: SAY>you the result in one or two lines, then a line with --- and the full answer: what was made and where it is, what is made up,
-what you changed after the check, which points you left out and why, and what is not checked. Say only what is true.`;
+what you changed after the check, which points were left out and which were close calls, and what is not checked. Say only what is true.`;
 
 /** For whatever comes after the first request: a wish, a question, a task that got stuck. */
-function planStep(s, members, { last, news, talk, lessons }) {
+function planStep(s, members, { last, news, talk, lessons, size }) {
   const left = [...s.tasks.values()].filter((t) => t.status === 'todo');
   const state = [...s.tasks.values()].filter((t) => t.status !== 'dropped').map((t) => `#${t.id} ${t.to}: ${t.status}${t.passed === false && !t.closed ? ', the check found something to fix' : ''}`);
   const decided = [...s.decided.values()].map((d) => `- ${d.topic ? `${d.topic}: ` : ''}${d.text}`);
@@ -161,14 +192,15 @@ ${s.about ? `In message ${s.about.n}, ${s.about.who} asked ${s.about.to} for som
   SAY>you the result in one or two lines, then a line with --- and the full answer: what was decided or done, where it is, what is
   not checked, and where the team disagreed. Say it only when it is true: check the work first.
 Or, if you cannot go on without it: ASK>you a decision only the person can make.${last ? '' : '\nOr, for a new and bigger piece of work: TALK>all what it is. You then draft a spec for it, and the team improves, builds and checks it.'}${news ? `
-If YOU asked to change how the team works, write it as SET lead=id, SET team=id,id/model@level or SET order=id,id,id
-(who drafts, improves, builds). Never otherwise.
-Members now: ${[...members.values()].map((m) => `${m.cli}${m.model ? `/${m.model}` : ''}${m.level ? `@${m.level}` : ''}`).join(', ')}` : ''}`;
+If YOU asked to change how the team works, write it as SET lead=id, SET team=id,id/model@level or SET order=id,id,id,id
+(who drafts, improves, builds, and fixes at the end), or SET level=auto, low, mid, high or xhigh for all of them. Never otherwise.
+Members now: ${[...members.values()].map((m) => `${m.cli}${m.model ? `/${m.model}` : ''}${m.level ? `@${m.level}` : ''}`).join(', ')}` : ''}${size ? `\n${sizeStep}` : ''}`;
 }
 
 const taskStep = (t) => `YOUR TASK #${t.id}: ${t.text}
-${t.edit ? `You may change files in the project folder. Change only what the task needs, and test it. Use the skills and tools you have for this kind
-of work, and look at the result as the person will see it.` : 'Do not change files.'}
+${t.whole ? `${t.see ? `The spec is see:${t.see}. ` : ''}Read it once more, correct what is wrong in it, and make all of it yourself, material and text too. Parts that were weighed
+and left out stay out, unless YOU want them. Of a web page sabha takes pictures itself right after you, on desktop and phone, and everybody\nchecks them: take none, and write no browser tests of your own. One quick look for errors in the code is enough.\n` : ''}${t.edit ? `You may change files in the project folder. Change only what the task needs, and test it. Use the skills and tools you have for this kind
+of work${t.whole ? '' : ', and look at the result as the person will see it'}.` : 'Do not change files.'}
 ${PACE}
 The decisions are the direction, not a cage: if you find something better, or one turns out wrong, do the better thing within what YOU
 asked and tell it: DEC>all topic: what changed and why. ${SAMPLE}
@@ -227,22 +259,25 @@ async function session(id, signal, ears) {
   const out = new Set();                                                    // members that failed in this run
   const queues = new Map();
   const live = {};
+  const lists = {};                                                         // the models of each tool, asked for once
   const turns = new Map();                                                  // member → what its running turn has heard, and how to interrupt it
   const asides = new Set();
   let members, editing = Promise.resolve();
 
   const state = () => {
     const s = fold(read(id));
-    members = team(setting(s, 'team', cfg), clis);
+    members = membersOf(s, cfg, clis);
     return s;
   };
   const step = (name, more = {}) => {
     const asked = name === 'plan' && fold(read(id)).asked;
     diary(id, 'sabha', `step: ${name}${asked ? `, because ${asked.who} asked ${asked.to} for something` : ''}`);
-    const problems = name === 'wait' ? insights(request(read(id))).problems.length : 0;
+    const problems = name === 'wait' && !more.asks ? insights(request(read(id))).problems.length : 0;
     post(id, { who: 'sabha', verb: 'STEP', step: name, ...(asked ? { asked } : {}), ...(more.goal ? { version: pkg.version } : {}), ...(problems ? { problems } : {}), ...more });
     if (name === 'wait') fs.writeFileSync(dir(id, 'insights.md'), insightsText(id));
   };
+  /** The team waits for the person's answer; after it the same step begins again. */
+  const wait = (asks, wave) => step('wait', { asks, wave });
   const tell = (verb, text, more = {}) => post(id, { who: 'sabha', verb, text, ...more });
   const fit = () => [...members.values()].filter((m) => !out.has(m.id));
   const mean = (m) => results(m, tab, names)?.mean ?? 0;
@@ -278,16 +313,17 @@ async function session(id, signal, ears) {
       const thread = carry ? carry.thread : kept?.id;
       const known = !!thread && thread === kept?.id;                        // only a finished turn proves that its tool has kept what we sent
       const seen = known ? kept.seen : 0;
-      const news = events.filter((e) => e.n > seen && !['RATE', 'TIP', 'ERROR', 'STEP'].includes(e.verb) && e.text && !(known && e.who === member.id && !!e.apart === apart)).map(write);
+      const news = events.filter((e) => e.n > seen && !['RATE', 'TIP', 'ERROR', 'STEP', 'WEIGH', 'SIZE', 'LEVEL'].includes(e.verb) && e.text && !(known && e.who === member.id && !!e.apart === apart)).map(write);
       const prompt = [known ? '' : intro(s, member, members, tab, names, dir(id, 'notes')), news.length ? `NEW MESSAGES\n${news.join('\n')}` : '',
         carry?.thread ? 'YOU spoke while you were working, so your turn was interrupted. You may have read some of the messages above already. Take the new one\ninto account, check the state of your last step, and go on with your turn:' : '', stepText].filter(Boolean).join('\n\n');
       const since = Date.now();
       const own = new AbortController();
       turns.set(member.id, { upto: events.at(-1).n, interrupt: () => own.abort() });
       const now = (doing) => {
-        if (live[member.id]?.doing === doing) return;
-        live[member.id] = { since, doing, at: Date.now(), task };
+        if (live[member.id]?.doing === (doing ?? 'thinks')) return;
+        live[member.id] = { since, doing: doing ?? 'thinks', at: Date.now(), task };
         writeLive(id, live);
+        if (!doing) return;                                                   // a step ended: what it does now is no news for the diary
         diary(id, member.id, `${task ? `#${task} ` : ''}${doing}`);
       };
       now(carry?.thread ? 'reads your message' : 'thinks');
@@ -303,6 +339,7 @@ async function session(id, signal, ears) {
       };
       try {
         const got = await run(member, prompt, { thread, edit, cwd: s.cwd, notes: dir(id, 'notes'), session: id, signal: AbortSignal.any([signal, own.signal]),
+          ...(task && !edit ? { fetchLimit: Infinity } : {}),                    // a research task is there to look things up
           onDoing: (d) => { if (/^(searches the web: |reads (https?:|a web page))/.test(d)) looked.add(d); now(d); }, spent });
         const reply = parse(got.text, allowed, fallback);
         const lines = shape(reply.lines);
@@ -351,19 +388,31 @@ task at once. Change no files in this turn.`, { fallback: 'ANS', about: message 
     asides.add(aside);
   };
 
-  /** Who drafts, who improves and who builds: as the person said, else by results. The best record builds, as that shapes the result most. */
+  /** Who drafts, improves, builds, and finishes: as the person said, else by results. The best record builds, as that shapes the result most. */
   function lineUp(s) {
     const ranked = fit().map((m) => [mean(m) + Math.random() / 1000, m.id]).sort((a, b) => b[0] - a[0]).map(([, id]) => id);
-    const wanted = String(setting(s, 'order', cfg) ?? '').split(',').map((w) => w.trim()).filter((w) => ranked.includes(w));
-    const free = ranked.filter((w) => !wanted.includes(w));
-    const first = wanted[0] ?? (free.includes(s.lead) ? s.lead : ranked.length > 1 ? free.find((w) => w !== free.find((x) => members.get(x).edit)) : free[0]);
+    const wanted = String(setting(s, 'order', cfg) ?? '').split(',').map((w) => (ranked.includes(w.trim()) ? w.trim() : undefined));
+    const free = ranked.filter((w) => !wanted.slice(0, 3).includes(w));
+    const first = wanted[0] ?? (free.includes(s.lead) ? s.lead : free.length > 1 ? free.find((w) => w !== free.find((x) => members.get(x).edit)) : free[0] ?? ranked[0]);
     const open = free.filter((w) => w !== first);
-    const maker = wanted[2] ?? (ranked.length === 2 ? wanted[1] : undefined) ?? open.find((w) => members.get(w).edit) ?? open[0];
-    const second = wanted[1] ?? open.find((w) => w !== maker);
-    const line = [...new Set([first, second, maker].filter(Boolean))];
+    const maker = wanted[2] ?? (ranked.length === 2 ? wanted[1] : undefined) ?? open.find((w) => members.get(w).edit) ?? open[0] ?? first;
+    const second = [wanted[1], ...open].find((w) => w && w !== maker && w !== first);
+    const line = second ? [first, second, maker] : maker === first ? [first] : [first, maker];
+    const final = wanted[3] ?? first;
     const does = line.length > 2 ? ['drafts', 'improves', 'builds'] : ['drafts', 'corrects and builds'];
-    tell('LEAD', line.length === 1 ? `${members.get(first).name} works alone` : `${line.map((w, i) => `${members.get(w).name} ${does[i]}`).join(', ')}; all check, and ${members.get(first).name} fixes and reports`, { to: first, line });
+    tell('LEAD', line.length === 1 ? `${members.get(first).name} works alone` : `${line.map((w, i) => `${members.get(w).name} ${does[i]}`).join(', ')}; all check and weigh, and ${members.get(final).name} fixes and reports`, { to: first, line, final });
   }
+
+  /** After the plan: everybody weighs its parts, if there is something to choose from; then the third one gets the work. */
+  function weighOrGiveOut(s) {
+    const said = read(id).filter((e) => e.n > s.goalAt);
+    if (fit().length > 1 && !said.some((e) => e.verb === 'SMALL') && ideas(said).length > 1) return step('weigh', { wave: s.wave });
+    giveOut(s);
+    toWork(state());
+  }
+
+  /** Each step may ask the person once, and nobody asks a person who wants to be left alone. */
+  const mayAsk = (s) => !yes(setting(s, 'auto', cfg)) && !read(id).some((e) => e.n > s.goalAt && e.verb === 'STEP' && e.asks === s.step);
 
   const passed = (s, name) => read(id).some((e) => e.n > s.goalAt && e.verb === 'STEP' && e.step === name);
 
@@ -371,11 +420,11 @@ task at once. Change no files in this turn.`, { fallback: 'ANS', about: message 
   function giveOut(s) {
     const said = read(id).filter((e) => e.n > s.goalAt && !e.person);
     const plans = said.filter((e) => e.verb === 'PLAN');
-    const see = said.findLast((e) => e.see && s.line.includes(e.who))?.see;
+    const see = said.findLast((e) => e.see && e.verb !== 'WEIGH' && s.line.includes(e.who))?.see;
     const to = s.line.findLast((w) => members.has(w) && !out.has(w)) ?? s.lead;
     post(id, { who: s.lead, verb: 'TASK', to, task: String(Math.max(0, ...[...s.tasks.keys()].map(Number).filter(Number.isFinite)) + 1), whole: true,
       kind: kindOf(plans.findLast((e) => e.kind)?.kind), ...(plans.some((e) => e.edit) && !yes(setting(s, 'talk', cfg)) ? { edit: true } : {}), ...(see ? { see } : {}),
-      text: `Read the spec once more, correct what is wrong in it, and make all of it yourself, material and text too: ${plans.at(-1)?.text ?? s.said.at(-1).text}` });
+      text: plans.at(-1)?.text ?? s.said.at(-1).text });
   }
 
   /** What was made and not looked at yet. Research for a colleague needs no check by everybody. */
@@ -407,7 +456,7 @@ task at once. Change no files in this turn.`, { fallback: 'ANS', about: message 
     const names = new Map();
     for (const l of lines) if (l.verb === 'TASK') names.set(l.task ?? Symbol('none'), String(++last));
     const given = [...names.values()];
-    return lines.filter((l) => l.verb !== 'SET' || /^(lead|team|order)\s*=/.test(l.text)).map((l) => {
+    return lines.filter((l) => l.verb !== 'SET' || /^(lead|team|order|level)\s*=/.test(l.text)).map((l) => {
       if (l.verb === 'SET') {
         const [key, value] = l.text.split(/\s*=\s*/);
         try {
@@ -497,46 +546,74 @@ task at once. Change no files in this turn.`, { fallback: 'ANS', about: message 
     }
   }
 
+  /** Before each step: the model and effort of everybody for the level, which goes into the log, so that everything else reads it there. */
+  async function settle() {
+    const s = state();
+    const wanted = levelFor(s, cfg);
+    if (!wanted) return;
+    const level = wanted === 'auto' ? s.judged?.level ?? 'mid' : wanted;
+    const judged = wanted === 'auto' ? s.judged?.n : undefined;
+    const tools = [...new Set([...members.values()].map((m) => m.cli))];
+    if (s.power?.level === level && s.power.judged === judged && tools.every((c) => s.power.models[c])) return;
+    const models = Object.fromEntries(await Promise.all(tools.map(async (c) => [c, clis[c].effort === false ? {} : atLevel(level, await (lists[c] ??= clis[c].models(clis[c].bin).catch(() => [])))])));
+    const why = wanted !== 'auto' ? '' : judged ? `, chosen for this task${s.judged.why ? ` (${s.judged.why.replace(/[.\s]+$/, '')})` : ''}` : ' until it is clear how hard the task is';
+    tell('LEVEL', `${level}${why}: ${[...team(setting(s, 'team', cfg), clis, models).values()].map((m) => `${m.name} ${[m.model, m.level].filter(Boolean).join(' ') || 'as it is set'}`).join(', ')}`, { level, models, ...(judged ? { judged } : {}) });
+  }
+
   async function steps() {
     while (!signal.aborted) {
+      await settle();
       const s = state();
       const last = read(id).at(-1).n;
       const talk = yes(setting(s, 'talk', cfg));
+      const byTask = levelFor(s, cfg) === 'auto';
       if (!fit().length) {
         tell('ERROR', members.size ? 'Nobody in the team can work right now. The reasons are above.' : 'No AI tool was found on this computer. See: sabha team');
         return step('wait', { upto: last });
       }
-      const one = ['wait', 'gate'].includes(s.step) && s.opened && s.fresh.length && members.get(s.fresh.at(-1).to);
+      const one = ['wait', 'gate'].includes(s.step) && !s.asks && s.opened && s.fresh.length && members.get(s.fresh.at(-1).to);
       if (one) {
         await answer(one, s.fresh.at(-1));
         if (!signal.aborted) post(id, { who: 'sabha', verb: 'HEARD', upto: last });
       } else if (s.step === 'wait') {
         if (!s.fresh.length && !s.asked) return;
-        step(s.opened ? 'plan' : 'draft', { goal: true });
+        if (s.asks) step(s.asks, { wave: s.wave, upto: last });               // the answer came: the same step again, knowing it
+        else step(s.opened ? 'plan' : 'draft', { goal: true });
       } else if (s.step === 'draft') {
         if (!s.line.length || s.line[0] !== s.lead || s.line.some((w) => !members.has(w) || out.has(w))) {
           lineUp(s);
           continue;
         }
         const then = s.line.length > 2 ? [`${s.line[1]} improves it`, `${s.line[2]} corrects it and builds`] : s.line.slice(1).map((w) => `${w} corrects it and builds`);
-        const lines = await turn(members.get(s.lead), draftStep(then, talk), { fallback: 'SAY', allowed: ['PLAN', 'DEC', 'SMALL', 'SAY', 'ASK', 'FACT', 'DEF'], shape: toYou });
+        const lines = await turn(members.get(s.lead), draftStep(then, talk, mayAsk(s), byTask), { fallback: 'SAY', allowed: [...(byTask ? ['SIZE'] : []), 'PLAN', 'FEAT', 'DEC', 'SMALL', 'SAY', 'FACT', 'DEF', ...(mayAsk(s) ? ['ASK'] : [])], shape: toYou });
         if (signal.aborted) return;
         if (!lines) continue;                                                 // it is out: the others share the work anew
         if (!lines.some((l) => l.verb === 'PLAN')) {
           if (lines.some((l) => l.verb === 'SAY')) report_(s);
+          if (lines.some((l) => l.verb === 'ASK')) return wait('draft', s.wave);
           step('wait');
         } else if (s.line.length > 2 && !lines.some((l) => l.verb === 'SMALL')) step('improve', { wave: s.wave });
+        else weighOrGiveOut(state());
+      } else if (s.step === 'improve') {
+        const [first, second, third] = s.line;
+        const spec = read(id).findLast((e) => e.n > s.goalAt && e.who === first && e.see)?.see;
+        const lines = fit().some((m) => m.id === second) && await turn(members.get(second), improveStep(first, spec, third, talk, mayAsk(s)), { fallback: 'PLAN', allowed: ['PLAN', 'FEAT', 'DEC', 'FACT', 'DEF', ...(mayAsk(s) ? ['ASK'] : [])], shape: toYou });
+        if (signal.aborted) return;
+        if (lines && lines.some((l) => l.verb === 'ASK') && !lines.some((l) => l.verb === 'PLAN')) return wait('improve', s.wave);
+        weighOrGiveOut(state());
+      } else if (s.step === 'weigh') {
+        const from = s.points ? read(id).findLast((e) => e.verb === 'STEP' && e.step === 'look').n : s.goalAt;
+        const list = ideas(read(id).filter((e) => e.n > from && e.n < s.stepAt), s.points);
+        const spoke = new Set(read(id).filter((e) => e.n > s.stepAt && e.verb === 'TURN' && !e.aside).map((e) => e.agent));
+        await Promise.all(fit().filter((m) => !spoke.has(m.id)).map((m) => turn(m, weighStep(list, s.points), { allowed: ['WEIGH'], fallback: 'WEIGH', shape: (l) => l.filter((x) => x.verb === 'WEIGH') })));
+        if (signal.aborted) return;
+        const weighed = weigh(list, read(id).filter((e) => e.n > s.stepAt));
+        tell('WEIGHED', `Weighed by all, weight and priority together, ${MOST} at most. ${outcome(weighed)}`, { ideas: weighed, most: MOST });
+        if (s.points) step('finish', { wave: s.wave });
         else {
           giveOut(state());
           toWork(state());
         }
-      } else if (s.step === 'improve') {
-        const [first, second, third] = s.line;
-        const spec = read(id).findLast((e) => e.n > s.goalAt && e.who === first && e.see)?.see;
-        if (fit().some((m) => m.id === second)) await turn(members.get(second), improveStep(first, spec, third, talk), { fallback: 'PLAN', allowed: ['PLAN', 'DEC', 'FACT', 'DEF'] });
-        if (signal.aborted) return;
-        giveOut(state());
-        toWork(state());
       } else if (s.step === 'look') {
         const made = unchecked(s);
         const rate = setting(s, 'score', cfg) !== 'no';
@@ -564,13 +641,16 @@ task at once. Change no files in this turn.`, { fallback: 'ANS', about: message 
         }
         const groups = Map.groupBy(said.filter((e) => e.verb === 'RATE'), (e) => `#${e.task} ${members.get(e.to)?.name}`);
         if (groups.size) tell('SCORES', [...groups].map(([name, list]) => `${name} ${(list.reduce((a, e) => a + e.score, 0) / list.length).toFixed(1)}`).join(' · '));
-        step('finish', { wave: s.wave });
+        // a small change, checked by one colleague, needs no sums
+        const points = judges.length > 1 && ideas(said, true).length > 0;
+        step(points ? 'weigh' : 'finish', { wave: s.wave, ...(points ? { points } : {}) });
       } else if (s.step === 'finish') {
         const events = read(id);
         const from = events.findLast((e) => e.verb === 'STEP' && e.step === 'look')?.n ?? s.stepAt;
-        const points = s.fresh.length > 0 || events.some((e) => e.n > from && ['FIX', 'IDEA'].includes(e.verb) && !e.person);
+        const weighed = events.findLast((e) => e.n > from && e.verb === 'WEIGHED')?.ideas;
+        const points = s.fresh.length > 0 || (weighed ? weighed.some((f) => f.stays) : events.some((e) => e.n > from && ['FIX', 'IDEA'].includes(e.verb) && !e.person));
         const files = points && !talk && [...s.tasks.values()].some((t) => t.edit && t.n > s.goalAt);
-        const chief = lead(s);
+        const chief = fit().find((m) => m.id === s.final) ?? lead(s);
         const who = files && !chief.edit ? best(fit().filter((m) => m.edit)) ?? chief : chief;
         const lines = await turn(who, finishStep(points, files, seen(), talk), { edit: files && who.edit, fallback: 'SAY', allowed: ['SAY', 'ASK', 'NO', 'DEC', 'FACT', 'DEF'], shape: (l) => toYou(l.some((x) => x.verb === 'SAY') ? l : [...l, { verb: 'SAY', to: 'you', text: 'It is finished; see the lines above.' }]) });
         if (signal.aborted) return;
@@ -584,8 +664,8 @@ task at once. Change no files in this turn.`, { fallback: 'ANS', about: message 
       } else if (s.step === 'plan') {
         const chief = lead(s);
         const final = s.wave >= WAVES;
-        const lines = await turn(chief, planStep(s, members, { last: final, news: s.fresh.length, talk, lessons: s.begins ? insights(request(read(id), 1)).problems.slice(0, 3) : [] }), { fallback: 'SAY', shape: number(s, talk),
-          allowed: final ? ['SAY', 'ASK', 'FACT', 'DEC'] : ['PLAN', 'DEC', 'TASK', 'DROP', 'TALK', 'SAY', 'ASK', 'ANS', 'DEF', 'FACT', ...(s.fresh.length ? ['SET'] : [])] });
+        const lines = await turn(chief, planStep(s, members, { last: final, news: s.fresh.length, talk, size: byTask && s.begins, lessons: s.begins ? insights(request(read(id), 1)).problems.slice(0, 3) : [] }), { fallback: 'SAY', shape: number(s, talk),
+          allowed: final ? ['SAY', 'ASK', 'FACT', 'DEC'] : [...(byTask && s.begins ? ['SIZE'] : []), 'PLAN', 'DEC', 'TASK', 'DROP', 'TALK', 'SAY', 'ASK', 'ANS', 'DEF', 'FACT', ...(s.fresh.length ? ['SET'] : [])] });
         if (signal.aborted) return;
         if (!lines) continue;                                                 // the lead is out: the loop picks another
         const after = state();
@@ -613,26 +693,28 @@ export async function understand(text, clis, cfg, before = {}) {
   const lists = await Promise.all(Object.values(clis).map(async (c) => {
     const own = c.defaults?.() ?? {};
     const models = await c.models(c.bin).catch(() => []);
-    return `- ${c.cli} (${c.name}): models ${models.join(', ') || 'unknown'}; its own setting is ${own.model ?? 'not known'}${own.level ? ` at ${own.level}` : ''}`;
+    return `- ${c.cli} (${c.name}): models ${models.flatMap((m) => (m.inName ? m.levels.map((l) => `${m.id}-${l}`) : [m.id])).join(', ') || 'unknown'}; its own setting is ${own.model ?? 'not known'}${own.level ? ` at ${own.level}` : ''}`;
   }));
   const prompt = `A person starts a team of AI tools and says in their own words who takes part and how the team works. Turn that into settings.
 AI tools here:
 ${lists.join('\n')}
 Levels of effort: low, medium, high, xhigh, max.
-Now: ${JSON.stringify({ team: Object.keys(clis).join(','), ...cfg, agents: undefined, ...before })}
+Now: ${JSON.stringify({ team: usual(clis).join(','), ...cfg, agents: undefined, ...before })}
 The person said: ${JSON.stringify(text)}
 
 Reply with only the lines below that the person's words call for. Do not use any tools. Do not add wishes of your own.
 SET team=claude/opus@high,codex,gemini     everyone who takes part, as tool, tool/model or tool/model@level. The same tool may be there twice.
 SET lead=codex     who leads: drafts the spec, and at the end fixes and reports. A tool's name; the second of the same tool is claude-2
-SET order=codex,gemini,claude     only if they say who drafts, who improves or who builds: in this order, every member once
+SET order=codex,gemini,claude,codex     only if they say who drafts, improves, builds, or has the last word (fixes and reports): in this order, 4 at most
+SET level=auto     one level for everybody: low, mid, high or xhigh if they want the same for all; auto if the difficulty of the task should decide.
+                   Members with a model or effort of their own in team= keep it
 SET talk=yes       only if they want discussion without any change to files
 SET auto=yes       only if they clearly say to work without asking for approval
 SET score=no       only if they do not want the members scored
 SET wishes=...     anything else about how the team should work, such as who should do what kind of work
 UNCLEAR question   if you cannot tell what they mean`;
   let problem;
-  for (const c of Object.values(clis).sort(() => Math.random() - 0.5)) {
+  for (const c of Object.values(clis).sort((a, b) => !!a.untried - !!b.untried || Math.random() - 0.5)) {
     try {
       const got = await run({ ...c, id: c.cli, model: undefined, level: 'low' }, prompt, { cwd: process.cwd(), notes: HOME, limit: 90_000 });
       const set = {};

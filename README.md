@@ -20,7 +20,8 @@ check the result and bring it to you.
 ## Why a team?
 
 - **Three heads on one plan.** One AI drafts the plan, a second improves it, a third corrects it and builds.
-- **You decide.** They show you a plan, and your files stay as they are until you type `ok`.
+- **All ideas are weighed.** Each AI gives every idea a weight and a priority, and the sum decides what stays. No single AI can drop a good one.
+- **You decide.** If your request can mean two things, they ask first. Then they show you a plan, and your files stay as they are until you type `ok`.
 - **One check, one fix.** They all look at the finished result, with real pictures of a web page. The first one fixes it, and it is yours. No endless rounds.
 - **No fixed boss.** You say who takes part, who does which part and how hard they think. Or their scores so far decide.
 - **You see only what matters.** One line for each step, then the result. The rest is there when you ask for it.

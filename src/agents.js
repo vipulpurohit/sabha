@@ -15,6 +15,9 @@ const short = (s, n = 90) => ((s = String(s ?? '').replace(/\s+/g, ' ').trim()).
 const file = (p) => (p ? path.basename(String(p)) : 'a file');
 
 /** What a tool call looks like to the person, whatever the CLI names it. */
+/** Whether a step waits for the internet. The clock for fetching runs only then. */
+const fetches = (tool, input = {}) => /web|fetch|url|browser/i.test(tool) || /https?:\/\/(?!localhost|127\.|\[::1)|\b(curl|wget|download)/i.test(`${input.command ?? input.CommandLine ?? ''} ${input.description ?? ''}`);
+
 function doing(tool, input = {}) {
   const t = tool.toLowerCase();
   const target = input.file_path ?? input.Path ?? input.path ?? input.AbsolutePath;
@@ -29,6 +32,87 @@ function doing(tool, input = {}) {
 
 const toMs = (n) => (typeof n === 'number' && Number.isFinite(n) && n > 0 ? (n < 1e12 ? n * 1000 : n) : undefined);
 const toPct = (n) => (typeof n === 'number' && Number.isFinite(n) && n >= 0 ? (n > 0 && n <= 1 ? n * 100 : n <= 100 ? n : 100) : undefined);
+
+/** What Codex says about its limits, in its files (used_percent) or when asked (usedPercent). Always percent: 1 is one percent, not all of it. */
+export function codexLimits(rl) {
+  const windows = {};
+  for (const [key, w] of [['primary', rl.primary], ['secondary', rl.secondary]]) {
+    const percent = w?.used_percent ?? w?.usedPercent;
+    if (typeof percent !== 'number' || !Number.isFinite(percent) || percent < 0) continue;
+    const minutes = w.window_minutes ?? w.windowDurationMins;
+    const resetAt = toMs(w.resets_at ?? w.resetsAt);
+    windows[!minutes ? key : minutes > 1440 ? 'secondary' : 'primary'] = { percent: Math.min(100, percent), ...(resetAt ? { resetAt } : {}) }; // some plans have only a weekly one, and it comes first
+  }
+  const reached = rl.rate_limit_reached_type ?? rl.rateLimitReachedType;
+  const limited = reached != null || Object.values(windows).some((w) => w.percent >= 100);
+  if (!Object.keys(windows).length && !limited) return undefined;
+  const { primary: p, secondary: w } = windows;
+  const resetAt = limited && w?.percent >= 100 && !(p?.percent >= 100) && w.resetAt ? w.resetAt : p?.resetAt ?? w?.resetAt;
+  return { ...windows, ...(resetAt ? { resetAt } : {}), ...(reached ? { reached } : {}), status: limited ? 'limited' : 'ok' };
+}
+
+/** Asks Codex itself how much is used, which costs no tokens. */
+export function askCodexLimits(bin, timeout = 10_000) {
+  return new Promise((resolve) => {
+    const child = spawn(bin, ['app-server'], { stdio: ['pipe', 'pipe', 'ignore'], shell: WIN && /\.(cmd|bat)$/i.test(bin), detached: !WIN, windowsHide: true });
+    const send = (o) => child.stdin.write(`${JSON.stringify(o)}\n`);
+    const end = (got) => { clearTimeout(timer); kill(child); resolve(got); };
+    const timer = setTimeout(end, timeout);
+    child.on('error', () => end());
+    child.on('close', () => end());
+    child.stdin.on('error', () => {});
+    let rest = '';
+    child.stdout.setEncoding('utf8').on('data', (d) => {
+      const lines = (rest + d).split('\n');
+      rest = lines.pop();
+      for (const line of lines) {
+        let m;
+        try { m = JSON.parse(line); } catch { continue; }
+        if (m.id === 1) {
+          send({ method: 'initialized' });
+          send({ id: 2, method: 'account/rateLimits/read', params: null });
+        } else if (m.id === 2) {
+          const got = m.result?.rateLimits && codexLimits(m.result.rateLimits);
+          end(got ? { ...got, observedAt: Date.now() } : undefined);
+        }
+      }
+    });
+    send({ id: 1, method: 'initialize', params: { clientInfo: { name: 'sabha', version: '1' } } });
+  });
+}
+
+/** Reads the text of Claude's own /usage. The times in it are the local ones. */
+export function parseClaudeUsage(text, now = Date.now()) {
+  const window = (name) => {
+    const [, percent, when] = new RegExp(`^${name}[^\\n]*?: (\\d+(?:\\.\\d+)?)% used(?:[^\\n]*?resets ([^(\\n]+))?`, 'm').exec(text) ?? [];
+    if (percent === undefined) return undefined;
+    const m = /^(?:(\w{3}) (\d+)(?:, (\d{4}))? at )?(\d+)(?::(\d\d))?(am|pm)/.exec(when?.trim() ?? '');
+    if (!m) return { percent: Number(percent) };
+    const at = new Date(now);
+    const month = 'JanFebMarAprMayJunJulAugSepOctNovDec'.indexOf(m[1]) / 3;
+    if (m[1]) at.setFullYear(Number(m[3] ?? at.getFullYear()), month, Number(m[2]));
+    at.setHours((m[4] % 12) + (m[6] === 'pm' ? 12 : 0), Number(m[5] ?? 0), 0, 0);
+    if (at < now) m[1] ? at.setFullYear(at.getFullYear() + 1) : at.setDate(at.getDate() + 1);
+    return { percent: Number(percent), resetAt: at.getTime() };
+  };
+  const primary = window('Current session'), secondary = window('Current week \\(all models\\)');
+  if (!primary && !secondary) return undefined;
+  const full = [secondary, primary].find((w) => w?.percent >= 100);
+  const resetAt = (full ?? primary ?? secondary).resetAt;
+  return { ...(primary ? { primary } : {}), ...(secondary ? { secondary } : {}), ...(resetAt ? { resetAt } : {}), observedAt: now, status: full ? 'limited' : 'ok' };
+}
+
+/** Asks Claude itself how much is used, which costs no tokens. */
+export async function askClaudeLimits(bin) {
+  try {
+    const [a, b, c] = (await output(bin, ['--version'])).match(/\d+/g).map(Number);
+    if (a < 2 || (a === 2 && (b < 1 || (b === 1 && c < 358)))) return undefined; // the oldest one tried: before some version it would send /usage to the model, which costs tokens
+    const args = ['-p', '/usage', '--output-format', 'json', '--no-chrome', '--strict-mcp-config', '--no-session-persistence'];
+    return parseClaudeUsage(JSON.parse(await output(bin, args)).result);
+  } catch {
+    return undefined;
+  }
+}
 
 const codexRolloutCache = new Map();
 const codexLatestCache = { home: null, bestPath: null, files: new Map(), result: undefined, checkedAt: 0 };
@@ -60,14 +144,8 @@ function parseCodexRolloutFile(filePath) {
     }
     const rl = obj?.rate_limits ?? obj?.payload?.rate_limits;
     if (!rl || typeof rl !== 'object') continue;
-    const pPct = toPct(rl.primary?.used_percent);
-    const sPct = toPct(rl.secondary?.used_percent);
-    const pReset = toMs(rl.primary?.resets_at);
-    const sReset = toMs(rl.secondary?.resets_at);
-    const reached = typeof rl.rate_limit_reached_type === 'string' && rl.rate_limit_reached_type ? rl.rate_limit_reached_type : undefined;
-    const limited = rl.rate_limit_reached_type != null || (pPct ?? 0) >= 100 || (sPct ?? 0) >= 100;
-    if (pPct === undefined && sPct === undefined && !limited) continue;
-    const resetAt = limited && (sPct ?? 0) >= 100 && (pPct ?? 0) < 100 && sReset ? sReset : (pReset ?? sReset);
+    const found = codexLimits(rl);
+    if (!found) continue;
     const ts = obj.timestamp ? Date.parse(obj.timestamp) : NaN;
     let observedAt;
     try {
@@ -75,14 +153,7 @@ function parseCodexRolloutFile(filePath) {
     } catch {
       observedAt = Number.isFinite(ts) ? ts : undefined;
     }
-    return {
-      ...(pPct !== undefined ? { primary: { percent: pPct, ...(pReset ? { resetAt: pReset } : {}) } } : {}),
-      ...(sPct !== undefined ? { secondary: { percent: sPct, ...(sReset ? { resetAt: sReset } : {}) } } : {}),
-      ...(resetAt ? { resetAt } : {}),
-      ...(reached ? { reached } : {}),
-      ...(observedAt ? { observedAt } : {}),
-      status: limited ? 'limited' : 'ok',
-    };
+    return { ...found, ...(observedAt ? { observedAt } : {}) };
   }
   return undefined;
 }
@@ -279,9 +350,9 @@ export function readCodexLimits(thread, codexHome = process.env.CODEX_HOME || pa
 
 const claude = {
   name: 'Claude', mark: '◆', color: 173, edit: true, bins: ['claude'], install: 'https://claude.com/claude-code',
-  env: { BASH_DEFAULT_TIMEOUT_MS: '120000', BASH_MAX_TIMEOUT_MS: '180000' },  // a slow command ends, so that it looks for another way instead of holding up everybody
+  env: { BASH_DEFAULT_TIMEOUT_MS: '120000', BASH_MAX_TIMEOUT_MS: '180000', CLAUDE_CODE_DISABLE_BACKGROUND_TASKS: '1' },  // a slow command ends; else it goes on in the background, and Claude waits for it
   apart: true,                                                               // for editing it gets more tools, and its cache holds only for the same tools: editing has a conversation of its own
-  args: ({ thread, edit, level, model, notes }) => ['-p', '--output-format', 'stream-json', '--verbose', '--no-chrome', '--strict-mcp-config',
+  args: ({ thread, edit, level, model, notes }) => ['-p', '--output-format', 'stream-json', '--verbose', '--include-partial-messages', '--no-chrome', '--strict-mcp-config',
     '--permission-prompts', 'none', '--add-dir', notes,
     ...(edit ? ['--permission-mode', 'auto'] : ['--tools', LOOK, '--allowedTools', LOOK]),
     ...(level ? ['--effort', level] : []), ...(model ? ['--model', model] : []), ...(thread ? ['--resume', thread] : [])],
@@ -309,10 +380,17 @@ const claude = {
         tokens: e.usage && [u.input_tokens + (u.cache_creation_input_tokens ?? 0), u.cache_read_input_tokens ?? 0, u.output_tokens] };
     }
     if (e.tool_use_result?.type === 'create') return { made: [e.tool_use_result.filePath] };
-    const use = e.type === 'assistant' && e.message.content.findLast((c) => c.type === 'tool_use');
-    return use ? { doing: doing(use.name, use.input) } : {};
+    // only here a call tells how much it wrote in the end; the message itself has the count from its start
+    if (e.type === 'stream_event') return e.event?.type === 'message_delta' && !e.parent_tool_use_id && e.event.usage ? { wrote: e.event.usage.output_tokens } : {};
+    const parts = Array.isArray(e.message?.content) ? e.message.content : [];
+    if (e.type === 'user') return { ends: parts.filter((c) => c.type === 'tool_result').map((c) => c.tool_use_id) };
+    const uses = e.type === 'assistant' ? parts.filter((c) => c.type === 'tool_use') : [];
+    const u = e.type === 'assistant' && e.message.usage;
+    const call = u ? { call: { id: e.message.id, main: !e.parent_tool_use_id, row: [(u.input_tokens ?? 0) + (u.cache_creation_input_tokens ?? 0), u.cache_read_input_tokens ?? 0, u.output_tokens ?? 0] } } : {};
+    return !uses.length ? call : { ...call, doing: doing(uses.at(-1).name, uses.at(-1).input), begins: uses.map((u) => ({ id: u.id, fetches: fetches(u.name, u.input) })) };
   },
-  models: async () => ['fable', 'opus', 'sonnet', 'haiku'],                 // its aliases; it has no command that lists models
+  pollLimits: askClaudeLimits,
+  models: async () => [['opus', 'for most work'], ['fable', 'the largest one'], ['sonnet', 'faster, uses less'], ['haiku', 'the fastest, for simple work']].map(([id, about]) => ({ id, about, levels: LEVELS })), // its aliases; it has no command that lists models
 };
 
 const codex = {
@@ -328,11 +406,12 @@ const codex = {
     if (e.type === 'turn.failed' || e.type === 'error') return { error: e.error?.message ?? e.message ?? JSON.stringify(e) };
     if (e.type === 'item.completed' && e.item.type === 'agent_message') return { text: e.item.text };
     if (e.type === 'turn.completed' && e.usage) return { tokens: [e.usage.input_tokens - (e.usage.cached_input_tokens ?? 0), e.usage.cached_input_tokens ?? 0, e.usage.output_tokens] };
-    if (e.type === 'item.completed' && e.item.type === 'file_change') return { made: e.item.changes?.filter((c) => c.kind === 'add').map((c) => c.path) };
-    if (e.type === 'item.completed' && e.item.type === 'web_search') return { doing: doing('web_search', e.item) }; // only now it says what it looked for
+    if (e.type === 'item.completed' && e.item.type === 'file_change') return { ends: [e.item.id], made: e.item.changes?.filter((c) => c.kind === 'add').map((c) => c.path) };
+    if (e.type === 'item.completed' && e.item.type === 'web_search') return { ends: [e.item.id], doing: doing('web_search', e.item) }; // only now it says what it looked for
+    if (e.type === 'item.completed') return { ends: [e.item.id] };
     if (e.type !== 'item.started') return {};
-    if (e.item.type === 'command_execution') return { doing: `runs ${short(e.item.command.replace(/^\S*sh -lc ['"]?/, ''))}` };
-    if (e.item.type === 'web_search') return { doing: doing('web_search', e.item) };
+    if (e.item.type === 'command_execution') return { doing: `runs ${short(e.item.command.replace(/^\S*sh -lc ['"]?/, ''))}`, begins: [{ id: e.item.id, fetches: fetches('', e.item) }] };
+    if (e.item.type === 'web_search') return { doing: doing('web_search', e.item), begins: [{ id: e.item.id, fetches: true }] };
     return e.item.type === 'file_change' ? { doing: `edits ${file(e.item.changes?.[0]?.path)}` } : {};
   },
   defaults() {
@@ -341,8 +420,10 @@ const codex = {
     const get = (key) => new RegExp(`^${key}\\s*=\\s*"([^"]+)"`, 'm').exec(top)?.[1];
     return { model: get('model'), level: get('model_reasoning_effort') };
   },
-  models: async (bin) => JSON.parse(await output(bin, ['debug', 'models'])).models.filter((m) => m.visibility === 'list').map((m) => m.slug),
+  models: async (bin) => JSON.parse(await output(bin, ['debug', 'models'])).models.filter((m) => m.visibility === 'list')
+    .map((m) => ({ id: m.slug, about: m.description, levels: LEVELS.filter((l) => m.supported_reasoning_levels?.some((x) => x.effort === l)) })),
   readLimits: (thread) => readCodexLimits(thread),
+  pollLimits: askCodexLimits,
 };
 
 const READ_ONLY = ['write_file(*)', 'command(*)', 'run_command(*)'];                // its --sandbox alone still lets it write files
@@ -369,16 +450,27 @@ const antigravity = {
       return { ...cost, error: error || 'it gave no answer', refused: denied?.map((d) => d.display_name ?? d.action).join(', ') };
     }
     const s = e.step_update;
-    if (s?.tool_name === 'write_file' && s.state === 'DONE') return { made: [s.tool_info?.parameters?.Path] };
-    return s?.tool_name && s.state === 'ACTIVE' ? { doing: doing(s.tool_name, s.tool_info?.parameters) } : {};
+    if (!s?.tool_name) return {};
+    const id = `${s.step_index ?? ''} ${s.tool_name}`;
+    if (s.state === 'ACTIVE') return { doing: doing(s.tool_name, s.tool_info?.parameters), begins: [{ id, fetches: fetches(s.tool_name, s.tool_info?.parameters) }] };
+    return { ends: [id], ...(s.tool_name === 'write_file' && s.state === 'DONE' ? { made: [s.tool_info?.parameters?.Path] } : {}) };
   },
-  models: async (bin) => (await output(bin, ['models'])).split('\n').map((l) => l.split('\t')[0].trim()).filter((m) => /^[\w.-]+$/.test(m)),
+  async models(bin) {                                                        // one name for each level: gemini-helium-high, gemini-helium-low
+    const found = new Map();
+    for (const line of (await output(bin, ['models'])).split('\n')) {
+      const [, id, level] = new RegExp(`^([\\w.-]+?)(?:-(${LEVELS.join('|')}))?$`).exec(line.split('\t')[0].trim()) ?? [];
+      if (!id) continue;
+      if (!found.has(id)) found.set(id, { id, levels: [], inName: !!level });
+      if (level) found.get(id).levels.push(level);
+    }
+    return [...found.values()].map((m) => ({ ...m, levels: LEVELS.filter((l) => m.levels.includes(l)) }));
+  },
   pollLimits: (bin) => readAgyLimits(bin),
 };
 
 // Written from its documentation, not yet tried against a real one: it prints one JSON object at the end, so no live activity.
 const geminiCli = {
-  ...antigravity, running: false, noSearch: false, pollLimits: undefined, bins: ['gemini'], install: 'npm install -g @google/gemini-cli', input: undefined, whole: true,
+  ...antigravity, running: false, effort: false, noSearch: false, pollLimits: undefined, bins: ['gemini'], install: 'npm install -g @google/gemini-cli', input: undefined, whole: true,
   args: ({ thread, edit, model }) => ['--output-format', 'json', '--approval-mode', edit ? 'auto_edit' : 'plan',
     ...(model ? ['--model', model] : []), ...(thread ? ['--resume', thread] : [])],
   read(e) {
@@ -388,10 +480,36 @@ const geminiCli = {
       denied: e.stats?.tools?.totalDecisions?.reject,
       ...(e.error ? { error: e.error.message ?? JSON.stringify(e.error) } : { text: e.response }) };
   },
-  models: async () => ['pro', 'flash', 'flash-lite'],
+  models: async () => ['pro', 'flash', 'flash-lite'].map((id) => ({ id, levels: [] })),
 };
 
 export const CLIS = { claude: [claude], codex: [codex], gemini: [antigravity, geminiCli] };
+
+// Written from their documentation, never tried against a real one: they take part only when the person says so, and change no files.
+const MORE = {
+  qwen: () => ({ ...customAgent('qwen', { name: 'Qwen', mark: '◇', color: 99, format: 'jsonl', cmd: ['qwen', '--output-format', 'stream-json', '--approval-mode', 'plan'], modelArgs: ['--model', '{model}'], resumeArgs: ['--resume', '{thread}'] }),
+    read: (e) => (e.type === 'result' ? { thread: e.session_id, ...(e.is_error ? { error: e.result || e.terminal_reason || 'it gave no answer' } : { text: e.result }) } : {}) }),
+  copilot: () => customAgent('copilot', { name: 'Copilot', mark: '▣', color: 110, cmd: ['copilot', '-s', '--no-ask-user', '--deny-tool=shell', '--deny-tool=write'], modelArgs: ['--model', '{model}'] }),
+};
+/** AI tools sabha can only name: their documentation does not say enough to run them safely. */
+const OTHERS = { opencode: 'OpenCode', 'cursor-agent': 'Cursor', droid: 'Droid', crush: 'Crush', kimi: 'Kimi', aider: 'Aider', auggie: 'Auggie', 'kiro-cli': 'Kiro', ollama: 'Ollama' };
+
+/** One level for every tool: which size of model, and how much it thinks. */
+export const POWERS = { low: ['small', 'low'], mid: ['usual', 'medium'], high: ['usual', 'high'], xhigh: ['large', 'xhigh'] };
+/** own: each tool as it is set; auto: by how hard the task is; else the same level for all. */
+export const ALL_LEVELS = ['own', 'auto', ...Object.keys(POWERS)];
+// shortcut: goes by the words in each tool's own list of models, and leaves the model alone where it says nothing (Gemini); use a size once the tools tell one
+const SAYS = { small: /fastest|easier|simple|affordable/i, usual: /most work|everyday/i, large: /largest|most capable/i };
+
+/** What a level means for one tool, from its list of models. */
+export function atLevel(power, models = []) {
+  const [size, effort] = POWERS[power];
+  const now = models.filter((m) => m.about && !/previous|legacy/i.test(m.about));
+  const like = (s) => now.find((m) => SAYS[s].test(m.about));
+  const model = like(size) ?? like('usual');
+  const known = model?.levels ?? LEVELS.filter((l) => !models.length || models.some((m) => m.levels.includes(l)));
+  return { model: model?.id, level: known.findLast((l) => LEVELS.indexOf(l) <= LEVELS.indexOf(effort)) ?? known[0] };
+}
 const SPARE = [['■', 75], ['★', 179], ['✚', 168], ['◈', 80], ['▼', 107], ['◉', 209]];
 
 function isExecutable(p) {
@@ -514,7 +632,7 @@ export function customAgent(id, own) {
     name: typeof own.name === 'string' && own.name ? own.name : id[0].toUpperCase() + id.slice(1),
     mark: typeof own.mark === 'string' && own.mark ? own.mark : undefined,
     color: Number.isInteger(own.color) && own.color >= 0 && own.color <= 255 ? own.color : undefined,
-    cli: id, custom: true, edit: own.edit === true, running: own.running === true, noSearch: own.search !== true, textMode,
+    cli: id, custom: true, effort: !!own.levelArgs?.length, edit: own.edit === true, running: own.running === true, noSearch: own.search !== true, textMode,
     plain: format === 'plain', whole: format === 'json', env: own.env ? { ...own.env } : undefined,
     args: ({ thread, edit, level, model, cwd, notes }) => {
       const vars = { model, level, cwd, notes, thread, mode: edit ? 'edit' : 'read-only' };
@@ -546,7 +664,7 @@ export function customAgent(id, own) {
       };
     },
     ...(defaults ? { defaults } : {}),
-    models: async () => list,
+    models: async () => list.map((id) => ({ id, levels: own.levelArgs ? LEVELS : [] })),
   };
 }
 
@@ -557,6 +675,10 @@ export function inspectAgents(config = { agents: {} }) {
   for (const [id, defs] of Object.entries(CLIS)) {
     const hit = defs.flatMap((def) => def.bins.map((b) => [def, which(b)])).find(([, bin]) => bin);
     if (hit) found[id] = { ...hit[0], cli: id, bin: hit[1] };
+  }
+  for (const [id, make] of Object.entries(MORE)) {
+    const bin = !config.agents?.[id] && which(id);
+    if (bin) found[id] = { ...make(), bin, untried: true };
   }
   for (const [id, own] of Object.entries(config.agents ?? {})) {
     let spec;
@@ -574,6 +696,15 @@ export function inspectAgents(config = { agents: {} }) {
     found[id] = { ...spec, bin };
   }
   return { found, skipped };
+}
+
+/** Who takes part when nobody was named: everybody but the tools sabha was never tried with. */
+export const usual = (clis) => Object.keys(clis).filter((c, _, all) => !clis[c].untried || all.every((x) => clis[x].untried));
+
+/** The names of AI tools that are here but not connected. */
+export function unconnected(config = {}) {
+  const own = Object.values(config.agents ?? {}).map((a) => a?.cmd?.[0]);
+  return Object.keys(OTHERS).filter((bin) => !own.includes(bin) && which(bin)).map((bin) => OTHERS[bin]);
 }
 
 /** Every CLI that can take part: the known ones found on this machine and the user's own from the config. */
@@ -594,9 +725,9 @@ export function parseMember(spec, clis) {
   return { cli: m[1], model: m[2], level: m[3] };
 }
 
-/** The team from a list like "claude/opus@high,claude/sonnet,codex"; everybody available when the list is empty. */
-export function team(list, clis) {
-  const specs = list ? list.split(',').filter((s) => s.trim()) : Object.keys(clis);
+/** The team from a list like "claude/opus@high,claude/sonnet,codex"; everybody usual when the list is empty. `power` has the model and effort of each tool for those without their own. */
+export function team(list, clis, power = {}) {
+  const specs = list ? list.split(',').filter((s) => s.trim()) : usual(clis);
   const members = new Map();
   const spare = [...SPARE];
   for (const spec of specs) {
@@ -605,15 +736,17 @@ export function team(list, clis) {
     let id = chosen.cli;
     for (let k = 2; members.has(id); k++) id = `${chosen.cli}-${k}`;
     const [mark, color] = id === chosen.cli && def.mark ? [def.mark, def.color] : spare.shift() ?? ['○', 250];
-    const own = def.defaults?.() ?? {};
-    members.set(id, { ...def, ...chosen, id, name: id === chosen.cli ? def.name : `${def.name} ${id.split('-').at(-1)}`, mark, color,
+    const free = !chosen.model && !chosen.level;
+    const own = { ...def.defaults?.(), ...(free ? power[chosen.cli] : {}) };
+    members.set(id, { ...def, ...chosen, free, id, name: id === chosen.cli ? def.name : `${def.name} ${id.split('-').at(-1)}`, mark, color,
       model: chosen.model ?? own.model, level: chosen.level ?? own.level });
   }
   return members;
 }
 
 const output = (bin, args) => new Promise((resolve, reject) => {
-  execFile(bin, args, { timeout: 10_000, maxBuffer: 1 << 26, shell: WIN && /\.(cmd|bat)$/i.test(bin), windowsHide: true }, (e, out) => (e ? reject(e) : resolve(out)));
+  const child = execFile(bin, args, { timeout: 10_000, maxBuffer: 1 << 26, shell: WIN && /\.(cmd|bat)$/i.test(bin), windowsHide: true }, (e, out) => (e ? reject(e) : resolve(out)));
+  child.stdin?.end();                                                       // Claude waits a while for more input otherwise
 });
 
 function kill(child) {
@@ -625,6 +758,12 @@ function kill(child) {
     } catch { /* already gone */ }
   }
 }
+
+// Nobody may hold up the others: sabha itself times each step and all fetching of a turn, as the tools' own limits count only one command
+export const STEP_LIMIT = 4 * 60_000;
+export const FETCH_LIMIT = 3 * 60_000;
+const AGAIN = 60_000;                                                        // for fetching, after it was told to stop
+const MAX_SLOW = 3;
 
 const MAX_SEARCH_ROUNDS = 4;
 const MAX_SEARCH_HISTORY = 12_000;
@@ -655,7 +794,7 @@ export async function run(member, prompt, options) {
   let original = prompt;
   const history = [];
   if (options.spent) options.spent.refusalRetries ??= 0;
-  for (let refusals = 0; ; ) {
+  for (let refusals = 0, slow = 0; ; ) {
     try {
       const got = await once(member, prompt, options);
       const reqs = member.noSearch && options.cwd ? parseSearchRequests(got.text) : null;
@@ -674,6 +813,13 @@ export async function run(member, prompt, options) {
       prompt = got.thread ? `${results}\n\n${tail}` : `${original}\n\n${formatHistory(history)}\n\n${tail}`;
       options = { ...options, thread: got.thread };
     } catch (e) {
+      if (e.slow && e.thread && ++slow < MAX_SLOW) {
+        options.onDoing?.(`was stopped: ${e.message}; goes on without it`);
+        prompt = `sabha stopped you: ${e.message}, and the others are waiting. ${e.slow === 'fetch' ? 'Fetch nothing more: use what you have, and do without the rest or make it another way.'
+          : 'Do not try the same again: take another way, or do without.'}\nCheck the state of your last step, and finish your turn as asked.`;
+        options = { ...options, thread: e.thread, ...(e.slow === 'fetch' ? { fetchLimit: Math.min(AGAIN, options.fetchLimit ?? FETCH_LIMIT) } : {}) };
+        continue;
+      }
       // Gemini ends its turn without a word when it reaches for a tool it may not use
       if (!e.refused || !e.thread || refusals === 3) throw e;
       refusals++;
@@ -684,7 +830,7 @@ export async function run(member, prompt, options) {
   }
 }
 
-function once(member, prompt, { thread, edit = false, cwd, notes, session, onDoing = () => {}, spent = { readings: [], denied: 0, made: [] }, signal, limit = 30 * 60_000 }) {
+function once(member, prompt, { thread, edit = false, cwd, notes, session, onDoing = () => {}, spent = { readings: [], denied: 0, made: [] }, signal, limit = 30 * 60_000, stepLimit = STEP_LIMIT, fetchLimit = FETCH_LIMIT }) {
   return new Promise((resolve, reject) => {
     const args = member.args({ thread, edit, level: member.level, model: member.model, cwd, notes });
     // npm installs a .cmd file on Windows, which only a shell can start
@@ -696,8 +842,19 @@ function once(member, prompt, { thread, edit = false, cwd, notes, session, onDoi
     const got = { thread, model: member.model };
     let raw = '', errors = '', rest = '', stopped = '';
     const stop = (why) => { stopped ||= why; kill(child); };
-    let left = 180;                                                          // counted in ticks, as a clock would go on while the computer sleeps
-    const timer = setInterval(() => { if (!--left) stop(`took longer than ${limit / 60_000} minutes`); }, limit / 180);
+    // counted in ticks, as a clock would go on while the computer sleeps
+    const tick = Math.min(1000, limit / 180, stepLimit / 4, fetchLimit / 4);
+    let current;
+    const calls = new Map();                                                 // the sum comes only at the end, which a stopped turn never reaches
+    const open = new Map();                                                  // the steps that run now → how long, and whether they fetch
+    let took = 0, fetched = 0, slow = '';
+    const late = (why, kind) => { if (!stopped) slow = kind; stop(why); };
+    const minutes = (ms) => `${+(ms / 60_000).toFixed(1)} minutes`;
+    const timer = setInterval(() => {
+      if ((took += tick) >= limit) stop(`took longer than ${minutes(limit)}`);
+      for (const s of open.values()) if ((s.ms += tick) >= stepLimit) late(`one step took longer than ${minutes(stepLimit)}`, 'step');
+      if ([...open.values()].some((s) => s.fetches) && (fetched += tick) >= fetchLimit) late(`fetching took longer than ${minutes(fetchLimit)}`, 'fetch');
+    }, tick);
     const onAbort = () => stop('stopped');
     signal?.addEventListener('abort', onAbort);
     if (signal?.aborted) onAbort();
@@ -709,7 +866,15 @@ function once(member, prompt, { thread, edit = false, cwd, notes, session, onDoi
         return;                                                              // a log line among the events
       }
       const news = member.read(event);
+      for (const b of news.begins ?? []) if (!open.has(b.id)) open.set(b.id, { ms: 0, fetches: b.fetches });
+      const ended = (news.ends ?? []).filter((id) => open.delete(id)).length;
       if (news.doing) onDoing(news.doing);
+      else if (ended && !open.size) onDoing();
+      if (news.call) {                                                       // one call comes in several events
+        calls.set(news.call.id, news.call.row);
+        if (news.call.main) current = news.call.id;
+      }
+      if (news.wrote && calls.has(current)) calls.get(current)[2] = news.wrote;
       if (news.tokens) got.reading = news.tokens;
       if (news.limits) got.limits = { ...got.limits, ...news.limits };
       spent.denied += news.denied ?? 0;
@@ -746,13 +911,13 @@ function once(member, prompt, { thread, edit = false, cwd, notes, session, onDoi
     function finish(problem, reason) {
       if (finished) return;
       finished = true;
-      spent.readings.push(got.reading);
+      spent.readings.push(got.reading ?? (calls.size ? Object.assign(add([...calls.values()]), { partial: true }) : undefined));
       delete got.reading;
       const limits = got.limits ?? (member.readLimits && got.thread ? member.readLimits(got.thread) : undefined);
       if (limits) spent.limits = { ...spent.limits, ...limits };
       clearInterval(timer);
       signal?.removeEventListener('abort', onAbort);
-      if (problem) reject(Object.assign(new Error(short(problem, 300)), { reason, thread: got.thread, refused: !stopped && got.refused }));
+      if (problem) reject(Object.assign(new Error(short(problem, 300)), { reason, slow, thread: got.thread, refused: !stopped && got.refused }));
       else resolve(got);
     }
   });

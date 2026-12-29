@@ -2,13 +2,14 @@
 import readline from 'node:readline';
 import { approve, list, say, status } from './session.js';
 import { readNote } from './store.js';
+import { sessionTable } from './pick.js';
 
 const session = { type: 'string', description: 'The session id, such as lotus-42' };
 const TOOLS = {
   list_sessions: {
     description: 'Lists the sabha sessions on this computer: teams of AI tools (Claude, Codex, Gemini and others) that work on something together. Call it before starting work somebody may already be doing.',
     properties: {}, annotations: { readOnlyHint: true },
-    run: () => list().map((s) => s.text).join('\n') || 'There are no sessions.',
+    run: () => (list().length ? sessionTable(list()) : 'There are no sessions.'),
   },
   session_status: {
     description: 'What is happening in a sabha session: goal, phase, who does what right now, tasks, result, latest messages. Use it when the person names a session id. Do not do the same work again yourself; join with session_say.',

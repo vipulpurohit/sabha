@@ -10,7 +10,7 @@ import { config, post, read, readDiary, readLive, readNote } from './store.js';
 import { clock, doingNow, faces, phase, rate, say, stand, start, status, STEPS, stop } from './session.js';
 import { definition, VERBS } from './sutra.js';
 import { checkSetting, fold, SETTINGS } from './team.js';
-import { available, readLatestCodexLimits } from './agents.js';
+import { available } from './agents.js';
 
 const plain = process.env.NO_COLOR || (!process.stdout.isTTY && !process.env.FORCE_COLOR);
 const sgr = (code) => (text) => (plain ? text : `\x1b[${code}m${text}\x1b[0m`);
@@ -21,10 +21,10 @@ const YOU = 75;
 
 const WIDE = /\p{Extended_Pictographic}|[\u1100-\u115f\u2e80-\ua4cf\uac00-\ud7a3\uff00-\uff60]/gu;
 export const wide = (s) => ((t) => [...t].length + (t.match(WIDE)?.length ?? 0))(s.replace(/\x1b\[[\d;]*m/g, '').replace(/[\p{Mn}\p{Me}\p{Cf}]/gu, ''));
-const pad = (s, n) => s + ' '.repeat(Math.max(1, n - wide(s)));
+export const pad = (s, n) => s + ' '.repeat(Math.max(1, n - wide(s)));
 
 /** Wraps to the width; every line after the first starts with the indent. */
-function wrap(text, indent, first = indent, width = Math.min(process.stdout.columns || 100, 120) - 1) {
+export function wrap(text, indent, first = indent, width = Math.min(process.stdout.columns || 100, 120) - 1) {
   const lines = [];
   let line = first;
   let empty = true;
@@ -69,7 +69,7 @@ function mine(text) {
 const column = (members) => Math.max(...[...members.keys()].map((m) => wide(face(m, members)))) + 2;
 
 /** One line, cut to the width. */
-function fit(s, width = (process.stdout.columns || 80) - 1) {
+export function fit(s, width = (process.stdout.columns || 80) - 1) {
   if (wide(s) <= width) return s;
   let line = '', n = 0;
   for (const part of s.split(/(\x1b\[[\d;]*m)/)) {
@@ -221,14 +221,16 @@ export function render(e, ctx) {
   if (e.verb === 'FOLDER') return mine(`moved this session to ${e.cwd}`);
   if (e.verb === 'STOP') return mine('stopped the work');
   if (e.verb === 'REVIEW') return row(face(e.by, members), 'review', e.ok ? `✓ #${e.task} passed` : `✗ #${e.task} needs ${e.found === 1 ? 'a fix' : `${e.found} fixes`}`);
-  if (e.verb === 'TIP') return [];
+  if (e.verb === 'WEIGHED') return [`${bold('Weighed by all')} ${dim(e.most ? `weight and priority together, at most ${e.most}` : 'weight × priority, at most 15')}`, ...e.ideas.flatMap((f) => wrap(`${plainWords(f.text)} ${dim(Object.entries(f.by).map(([w, n]) => `${members.get(w)?.mark ?? w} ${n}`).join('  '))}${f.close ? alert(' close call') : ''}`,
+    ' '.repeat(9), `  ${f.stays ? ink(GOOD)('✓') : dim('✗')} ${String(f.score ?? '–').padStart(4)}  `))];
+  if (['TIP', 'WEIGH', 'SIZE'].includes(e.verb)) return [];
   if (e.verb === 'RATE') return e.person ? mine(`rated ${e.task ? `#${e.task}` : 'the work'} ${e.score} of 5`) : [];
   if (e.verb === 'SET') return e.start ? [] : e.person ? mine(`set ${e.key} = ${e.value}`) : wrap(`${e.key} = ${e.value}`, '    ', `${face(e.who, members)} ${dim('sets')} `);
   if (e.verb === 'OUT') {
     const who = /^(.*?) is out for now/.exec(e.text)?.[1];
     return wrap(`${shortOut(e.text, who)}  ${recovery(e)}`, '  ', ink(179)('! '));
   }
-  if (e.who === 'sabha') return e.text ? wrap(e.text, '  ', e.verb === 'LEAD' ? bold('★ ') : e.verb === 'SCORES' ? dim('scores  ') : ink(179)('! ')) : [];
+  if (e.who === 'sabha') return e.text ? wrap(e.text, '  ', e.verb === 'LEAD' ? bold('★ ') : e.verb === 'SCORES' ? dim('scores  ') : e.verb === 'LEVEL' ? dim('level  ') : ink(179)('! ')) : [];
   const who = face(e.who, members);
   const note = e.see ? dim(` [${e.see}]`) : '';
   if (e.verb === 'SAY') {
@@ -382,7 +384,7 @@ export function usagePanel({ all, members, limits = new Map() }, width, height, 
   const nameCap = Math.min(20, Math.floor(width / 3));
   const totalRow = [fit('Total', nameCap), String(all.runs), tokens(all, 'total'), time(all), tokens(all, 'input'), tokens(all, 'cached'), tokens(all, 'output'), dim('–'), dim('–'), dim('–'), ''];
   const rows = [
-    ['/usage', 'Runs', 'Tokens', 'Agent time', 'In', 'Cached', 'Out', 'Limit', 'Weekly', 'Reset', 'Status'],
+    ['/usage', 'Runs', 'Tokens', 'Agent time', 'In', 'Cached', 'Out', '5 hours', 'Week', 'Reset', 'Status'],
     totalRow,
     ...[...members].map(([name, r]) => {
       const lim = limits.get(name);
@@ -414,35 +416,27 @@ export async function attach(id) {
   const out = (s) => process.stdout.write(s);
 
   const liveLimits = new Map();
-  let lastCodexPoll = 0, lastAgyPoll = 0, lastAgyLost = 0, agyPolling = false, closed = false;
-  const refreshLiveLimits = (membersMap, events, force = false) => {
+  let closed = false;
+  const polls = new Map();                                                   // member → when it was asked, and after how many runs
+  const refreshLiveLimits = (membersMap, events) => {
     for (const [mId, m] of membersMap) {
-      if (m.cli === 'codex') {
-        if (!force && lastCodexPoll && Date.now() - lastCodexPoll < 60_000) continue;
-        lastCodexPoll = Date.now();
-        const lim = readLatestCodexLimits();
+      const last = polls.get(mId);
+      const runs = events.filter((e) => ['TURN', 'LOST'].includes(e.verb) && e.agent === mId).length;
+      const age = Date.now() - (last?.at ?? 0);
+      if (!m.pollLimits || last?.busy || age < 60_000 || (age < 5 * 60_000 && runs === last.runs)) continue;
+      const poll = { at: Date.now(), runs, busy: true };
+      polls.set(mId, poll);
+      m.pollLimits(m.bin).then((lim) => {
+        poll.busy = false;
         if (lim) liveLimits.set(mId, lim);
-      } else if (m.pollLimits) {
-        const lostCount = events.filter((e) => e.verb === 'LOST' && e.agent === mId).length;
-        const due = force || !lastAgyPoll || Date.now() - lastAgyPoll >= 5 * 60_000 || lostCount > lastAgyLost;
-        if (!due || agyPolling) continue;
-        agyPolling = true;
-        lastAgyPoll = Date.now();
-        lastAgyLost = lostCount;
-        m.pollLimits(m.bin).then((lim) => {
-          agyPolling = false;
-          if (lim) liveLimits.set(mId, lim);
-          if (!closed && !busy) {
-            const ev = read(id);
-            totals = sessionUsage(ev, members().keys(), Date.now(), liveLimits);
-            draw();
-          }
-        }).catch(() => { agyPolling = false; });
-      }
+        if (closed || busy) return;
+        totals = sessionUsage(read(id), members().keys(), Date.now(), liveLimits);
+        draw();
+      }).catch(() => { poll.busy = false; });
     }
   };
   let totals = sessionUsage(read(id), members().keys(), Date.now(), liveLimits);
-  if (tty) refreshLiveLimits(members(), read(id), true);
+  if (tty) refreshLiveLimits(members(), read(id));
   const bottom = (s, faces_) => {
     const live = readLive(id);
     const spin = '⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏'[tick % 10];
@@ -535,7 +529,7 @@ export async function attach(id) {
       return ['', ...last.says.flatMap((t) => wrap(words(t), '')).map(bold), '', ...text.flatMap((l) => wrap(l.trimStart(), /^\s*/.exec(l)[0])), '', `Saved in ${bold(saveReport(id, stand(id).cwd))}`];
     }
     if (name === 'show') return readNote(id, arg).trimEnd().split('\n').map((l) => `  ${l}`);
-    if (name === 'usage') return usageHistory(read(id), arg);
+    if (name === 'usage') return usageHistory(read(id), arg, liveLimits);
     if (name === 'log') return readDiary(id).split('\n').slice(-30).map((l) => `  ${l}`);
     if (name === 'insights') return insightsText(id).trimEnd().split('\n').map((l) => `  ${l}`);
     if (name === 'status') return status(id).split('\n').map((l) => `  ${l}`);
@@ -562,6 +556,7 @@ export async function attach(id) {
       const lines = news();
       if (lines.length) out(lines.join('\n') + '\n');
       if (s.step === 'gate' && !s.running) out(`Approve with: sabha say ${id} ok\n`);
+      if (s.asks && !s.running) out(`Answer with: sabha say ${id} "..."\n`);
       if (!s.running || (s.step === 'wait' && !s.fresh.length)) return; // with a fresh message the team is only about to start
       await new Promise((r) => setTimeout(r, 300));
     }

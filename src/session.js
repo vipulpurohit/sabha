@@ -2,15 +2,15 @@
 import { spawn } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
-import { available, team } from './agents.js';
+import { available } from './agents.js';
 import { decisions, insights, reportName, request, results } from './report.js';
 import { config, dir, HOME, ids, post, projectRoot, read, readLive, running } from './store.js';
-import { fold, setting } from './team.js';
+import { fold, membersOf } from './team.js';
 import { write } from './sutra.js';
 
 const YES = /^(ok(ay)?|y(es)?|approved?|go( ahead)?|start|haan?|theek hai)[.! ]*$/i;
 const STOP = /^(stop|ruko)( (all|everything|everyone|now))?[.! ]*$/i;
-export const STEPS = { draft: 'Writing the spec', improve: 'Improving the spec', gate: 'Waiting for your approval', work: 'Doing the tasks', look: 'Checking the result', finish: 'Fixing and reporting', plan: 'Planning', wait: 'Your turn',
+export const STEPS = { draft: 'Writing the spec', improve: 'Improving the spec', weigh: 'Weighing the ideas', gate: 'Waiting for your approval', work: 'Doing the tasks', look: 'Checking the result', finish: 'Fixing and reporting', plan: 'Planning', wait: 'Your turn',
   open: 'First thoughts', cross: 'Discussion', score: 'Rating each other' };  // the last three: sessions from before 0.4.0
 
 export function stand(id) {
@@ -18,7 +18,7 @@ export function stand(id) {
   s.id = id;
   s.running = !!running(id);
   s.stopped = !s.running && !['wait', 'gate'].includes(s.step);
-  s.open = s.running || s.step !== 'wait';
+  s.open = s.running || s.step !== 'wait' || !!s.asks;
   s.goal = s.said[0]?.text ?? '';
   return s;
 }
@@ -26,7 +26,7 @@ export function stand(id) {
 /** The members with their colours, also for a session whose tools are no longer on this computer. */
 export function faces(s, cfg = config()) {
   try {
-    return team(setting(s, 'team', cfg), available(cfg));
+    return membersOf(s, cfg, available(cfg));
   } catch {
     return new Map();
   }
@@ -107,13 +107,14 @@ export const clock = (since) => ((t) => `${Math.floor(t / 60)}:${String(t % 60).
 /** What a member does, and for how long if one single thing takes long: then the person sees what everybody waits for. */
 export const doingNow = (l) => `${l.doing}${Date.now() - l.at > 60_000 ? `, ${clock(l.at)} for this step` : ''}`;
 const first = (text, n = 90) => ((t) => (t.length > n ? t.slice(0, n - 1) + '…' : t))(text.replace(/\s+/g, ' '));
-export const phase = (s) => (s.stopped ? `stopped at: ${STEPS[s.step]}` : s.running ? `working: ${STEPS[s.step]}` : s.step === 'gate' ? 'waiting for your approval' : 'finished, waiting for you');
+export const phase = (s) => (s.stopped ? `stopped at: ${STEPS[s.step]}` : s.running ? `working: ${STEPS[s.step]}` : s.step === 'gate' ? 'waiting for your approval' : s.asks ? 'waiting for your answer' : 'finished');
 
 export function list() {
   return ids().map((id) => {
     const events = read(id);
     const s = stand(id);
-    return { id, open: s.open, root: s.root, text: `${id.padEnd(12)} ${phase(s).padEnd(34)} ${ago(events.at(-1).at).padEnd(12)} ${first(s.goal, 60)}\n${' '.repeat(13)}${s.cwd}` };
+    const state = s.running ? 'working' : s.stopped ? 'stopped' : s.step === 'gate' || s.asks ? 'you' : 'finished';
+    return { id, state, phase: phase(s), at: events.at(-1).at, ago: ago(events.at(-1).at), goal: first(s.goal, 300), cwd: s.cwd, gone: !fs.existsSync(s.cwd) };
   });
 }
 
@@ -136,6 +137,7 @@ export function status(id) {
     `Team: ${[...members.values()].map((m) => `${m.name} (${m.model ?? 'default model'}, ${m.level ?? 'default'} effort${m.id === s.lead ? ', lead' : ''})`).join('; ')}`,
     ...(live.length ? ['Right now:', ...live] : []),
     ...(s.decided.size ? ['Decided:', ...decisions(s.decided).map((d) => `  ${first(d, 240)}`)] : []),
+    ...(s.asks ? ['Asked you:', ...events.filter((e) => e.verb === 'ASK' && e.to === 'you').slice(-2).map((e) => `  ${first(e.text, 400)}`), `Answer with: sabha say ${id} "..."`] : []),
     ...(tasks.length ? ['Tasks:', ...tasks] : []),
     ...(answer ? [`Latest result, ${ago(answer.at)}${s.running && s.step !== 'wait' ? ' (the team is working on a newer one)' : ''}: ${[...answer.says, ...answer.asks].join(' ')}`] : []),
     ...(fs.existsSync(path.join(s.cwd, reportName(id))) ? [`Full report: ${path.join(s.cwd, reportName(id))}`] : answer?.see ? [`Full text: sabha show ${id} ${answer.see}`] : []),

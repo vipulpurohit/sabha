@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
+import { usage } from '../src/usage.js';
 import { test } from 'node:test';
-import { available, parseMember, run, team } from '../src/agents.js';
+import { CLIS, available, parseMember, run, team } from '../src/agents.js';
 import { expand, take } from '../src/input.js';
 import { insights, request } from '../src/report.js';
 import { rows, score, table } from '../src/scores.js';
@@ -93,4 +94,25 @@ test('time in which the computer sleeps does not count against a member', async 
   Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 1500);         // nothing runs in here, as in a sleep
   assert.match((await asleep).text, /ready/);
   await assert.rejects(turn(20_000, 100), { reason: 'timeout', message: /took longer/ }, 'awake it does count');
+});
+
+test('a step that hangs and endless fetching are stopped, and the same conversation goes on without them', async () => {
+  // speaks as Claude does: the first turn starts a step that never ends, or fetches again and again; the next turn answers
+  const turn = async (command, limits, always = false) => {
+    const code = `const p = (o) => console.log(JSON.stringify(o)); const [thread] = process.argv.slice(1); p({ type: 'system', subtype: 'init', session_id: 't1' });
+      let n = 0; const step = () => { p({ type: 'user', message: { content: [{ type: 'tool_result', tool_use_id: 's' + n }] } }); p({ type: 'assistant', message: { id: 'm' + n, usage: { input_tokens: 2, cache_creation_input_tokens: 3, cache_read_input_tokens: 100, output_tokens: 7 }, content: [{ type: 'tool_use', id: 's' + ++n, name: 'Bash', input: { command: ${JSON.stringify(command)} } }] } }); p({ type: 'stream_event', event: { type: 'message_delta', usage: { output_tokens: 40 } } }); };
+      if (thread && !${always}) process.stdin.on('data', (d) => p({ type: 'result', result: 'DONE>all ' + d, usage: { input_tokens: 1, cache_read_input_tokens: 10, output_tokens: 1 } })); else { step(); setInterval(step, /https/.test(${JSON.stringify(command)}) ? 100 : 60000); }`;
+    const did = [];
+    const spent = { readings: [], denied: 0, made: [] };
+    const member = { ...CLIS.claude[0], id: 'c', bin: process.execPath, args: ({ thread }) => ['-e', code, ...(thread ? [thread] : [])] };
+    return { did, spent, got: await run(member, 'x', { spent, cwd: '.', notes: '.', session: 'x', onDoing: (d) => did.push(d), ...limits }) };
+  };
+  const hang = await turn('make', { stepLimit: 400 });
+  assert.match(hang.got.text, /one step took longer[^]*take another way/);
+  assert.ok(hang.did.some((d) => /^was stopped: one step/.test(d)), 'and the person sees it');
+  const { tokens, unmetered } = usage(hang.spent.readings, false);
+  assert.deepEqual([tokens, unmetered], [{ in: 6, cached: 110, out: 41 }, 'partial'], 'what the stopped part cost counts too');
+  const fetching = await turn('curl https://example.com', { stepLimit: 5000, fetchLimit: 600 });
+  assert.match(fetching.got.text, /fetching took longer[^]*Fetch nothing more/, 'each step is short, all together are not');
+  await assert.rejects(turn('make', { stepLimit: 200 }, true), { reason: 'timeout', message: /one step/ }, 'who never learns is out');
 });

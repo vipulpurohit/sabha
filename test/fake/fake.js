@@ -4,6 +4,11 @@ import path from 'node:path';
 
 const [me, ...args] = process.argv.slice(2);
 const dir = process.env.FAKE_DIR;
+if (args.at(-1) === 'models') {
+  console.log(me === 'gemini' ? 'gemini-fake-low\tFake (Low)\ngemini-fake-high\tFake (High)' : JSON.stringify({ models: [['astra', 'Our most capable model.'], ['old-luna', 'Legacy fast model for simpler tasks.'], ['sol', 'For everyday work.'], ['luna', 'Fast and affordable.']]
+    .map(([slug, description]) => ({ slug, description, visibility: 'list', supported_reasoning_levels: ['low', 'medium', 'high', 'xhigh'].map((effort) => ({ effort })) })) }));
+  process.exit();
+}
 let input = fs.readFileSync(0, 'utf8');
 if (me === 'gemini') input = JSON.parse(input).message.content;
 const flag = (name) => (args.includes(name) ? args[args.indexOf(name) + 1] : undefined);
@@ -29,9 +34,10 @@ if (me === 'gemini' && !fails && !/was refused/.test(memory)) {                /
 const steps = {
   'YOU ARE FIRST': () => {
     if (/just a question/.test(memory)) return 'SAY>you the answer';
-    return `Some words before the lines.\n- **PLAN>all** kind:code +edit ${/slow job/.test(memory) ? 'do the slow job' : 'small first'}\nDEF $uq = the upload queue\nDEC>all photos: none, because we have none\n${/tiny job|slow job/.test(memory) ? 'SMALL>all just do it\n' : ''}---\nSpec of ${me}`;
+    if (/a bank page/.test(memory) && /ASK>you/.test(input)) return 'ASK>you Which bank: money or river?';
+    return `Some words before the lines.\n- **PLAN>all** kind:code +edit ${/slow job/.test(memory) ? 'do the slow job' : 'small first'}\n${/SIZE>all/.test(memory) ? 'SIZE>all high many parts to join.\n' : ''}DEF $uq = the upload queue\nDEC>all photos: none, because we have none\n${/just one part/.test(memory) ? '' : 'FEAT>all Photos: one of each bike\nFEAT>all slider: a moving banner\n'}${/tiny job|slow job/.test(memory) ? 'SMALL>all just do it\n' : ''}---\nSpec of ${me}`;
   },
-  'YOU ARE SECOND': () => `PLAN>all kind:code +edit write out.txt for $uq\nDEC>all Photos: real ones, because ${me} is right\n---\nBetter spec of ${me}`,
+  'YOU ARE SECOND': () => /second doubt/.test(memory) && !/YOU: big/.test(memory) ? 'ASK>you Big or small?' : `PLAN>all kind:code +edit write out.txt for $uq\nFEAT>all photos: a big one of each bike\nDEC>all Photos: real ones, because ${me} is right\n---\nBetter spec of ${me}`,
   'YOU LEAD': () => {
     if (/has not started/.test(input)) return 'TASK>codex #1 kind:research redo the costs';
     if (/let gemini lead/.test(input)) return 'SET lead=gemini';
@@ -54,6 +60,8 @@ const steps = {
     }
     return `DONE>all #1 made it${/use tabs/.test(memory) ? ' with tabs' : ''}`;
   },
+  'WEIGH THE IDEAS': () => [...calls.findLast((c) => c.includes('WEIGH THE IDEAS')).matchAll(/^ {2}([FP]\d+): (.*)$/gm)]
+    .map(([, name, text]) => `WEIGH>all ${name} ${/slider/.test(text) ? '1x1' : { claude: '5x3', codex: '4 × 3', gemini: /hotos/.test(text) ? '1x1' : '5x2' }[me]} because`).join('\n'),
   'CHECK THE RESULT': () => {
     const rate = [...input.matchAll(/RATE>(\w+) #(\d+)/g)].map(([, who, n]) => `RATE>${who} #${n} 4 good work`).join('\n');
     return `${me === 'gemini' ? 'FIX>all #1 out.txt:1 no line for me' : 'OK>all #1 it stands'}\n${rate}${me === 'codex' ? '\nTIP>all the file list was missing' : ''}`;

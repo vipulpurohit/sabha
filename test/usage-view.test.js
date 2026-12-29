@@ -52,7 +52,7 @@ test('panel adapts to resized terminals, distinguishes missing usage from zero a
     }
   }
   const full = usagePanel(usage, 120, 8).join('\n');
-  assert.match(full, /Agent time +In +Cached +Out +Limit +Weekly +Reset +Status/);
+  assert.match(full, /Agent time +In +Cached +Out +5 hours +Week +Reset +Status/);
   assert.doesNotMatch(full, /^Limits\b/m, 'unified table has no separate Limits section');
   assert.match(full, /gemini +1 +–/);
   assert.match(full, /idle +0 +0/);
@@ -163,7 +163,7 @@ test('parse codex rollout rate_limits, claude rate_limit_event and LOST limit er
 
   const panel120 = usagePanel(sessionUsage(limEvents, ['codex', 'gemini'], now), 120, 12, now);
   assert.ok(panel120.every((l) => wide(l) <= 120));
-  assert.match(panel120.join('\n'), /Limit +Weekly +Reset +Status/);
+  assert.match(panel120.join('\n'), /5 hours +Week +Reset +Status/);
   assert.doesNotMatch(panel120.join('\n'), /^Limits\b/m);
   assert.match(panel120.join('\n'), /limited until 16:54/);
   assert.match(panel120.join('\n'), /no data/);

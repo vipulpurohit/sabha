@@ -34,7 +34,7 @@ export function usage(readings, running, previous) {
   } else {
     delta = add(known);
   }
-  if (meta.partialEnd || (!running && known.length < readings.length)) meta.unmetered = 'partial';
+  if (meta.partialEnd || (!running && (known.length < readings.length || known.some((r) => r.partial)))) meta.unmetered = 'partial';
   const [fresh, cached, out] = delta;
   return { ...meta, tokens: { in: fresh, cached, out } };
 }
@@ -121,6 +121,7 @@ export function agentLimits(events, agents = [], now = Date.now(), liveLimits = 
     if (e.verb !== 'TURN' && e.verb !== 'LOST') continue;
     if (!map.has(e.agent)) map.set(e.agent, { status: 'unknown' });
     const entry = map.get(e.agent);
+    entry.at = e.at;
     if (e.limits) apply(entry, e.limits, e.verb, e.at);
     if (e.verb === 'LOST') {
       const hit = parseLimitError(e.error);
@@ -138,25 +139,16 @@ export function agentLimits(events, agents = [], now = Date.now(), liveLimits = 
       delete entry.limitedUntilMs;
     }
   }
-  // Overlay live polled data (e.g. `agy usage --json` or newest non-null Codex rollout).
+  // What the tool says now counts more than what an old run left in the log.
   for (const [id, lim] of liveLimits) {
     if (!lim) continue;
-    if (!map.has(id)) map.set(id, { status: 'unknown' });
-    const entry = map.get(id);
-    if (lim.primary) entry.primary = lim.primary;
-    if (lim.secondary) entry.secondary = lim.secondary;
-    if (lim.observedAt) entry.observedAt = lim.observedAt;
-    const activeReset = toMs(lim.primary?.resetAt) ?? toMs(lim.resetAt) ?? toMs(lim.secondary?.resetAt);
-    if (!entry.resetAt && activeReset) entry.resetAt = activeReset;
-    else if (activeReset && entry.status !== 'limited') entry.resetAt = activeReset;
-    if (entry.status === 'unknown') {
-      entry.status = lim.status === 'limited' ? 'limited' : 'ok';
-      if (entry.status === 'limited') {
-        const r = limitedResetAt(lim);
-        entry.limitedUntilMs = r;
-        if (r) entry.until = formatReset(r, now);
-      }
-    }
+    const before = map.get(id);
+    const observedAt = lim.observedAt ?? now;
+    if (before?.at > observedAt) continue;
+    const limited = lim.status === 'limited';
+    const resetAt = limited ? limitedResetAt(lim) : toMs(lim.primary?.resetAt) ?? toMs(lim.resetAt) ?? toMs(lim.secondary?.resetAt);
+    map.set(id, { ...(lim.primary ? { primary: { ...lim.primary } } : {}), ...(lim.secondary ? { secondary: { ...lim.secondary } } : {}), observedAt, ...(resetAt ? { resetAt } : {}),
+      status: limited ? 'limited' : 'ok', ...(limited && resetAt ? { limitedUntilMs: resetAt, until: formatReset(resetAt, now) } : {}) });
   }
   // Clear expired windows; show "reset HH:MM · waiting" for a limited agent whose reset time passed.
   for (const entry of map.values()) {
@@ -176,6 +168,7 @@ export function agentLimits(events, agents = [], now = Date.now(), liveLimits = 
       else delete entry.resetAt;
     }
     delete entry.limitedUntilMs;
+    delete entry.at;
   }
   return map;
 }
@@ -212,8 +205,8 @@ export function sessionUsage(events, agents = [], now = Date.now(), liveLimits =
 const duration = (ms) => ms < 1000 ? `${ms}ms` : `${Number((ms / 1000).toFixed(3))}s`;
 const mark = (known, count) => known < count ? '*' : '';
 
-export function usageHistory(events, agent) {
-  const { all, members, runs, limits } = sessionUsage(events);
+export function usageHistory(events, agent, live) {
+  const { all, members, runs, limits } = sessionUsage(events, [], Date.now(), live);
   if (!runs.length) return ['No runs recorded yet.'];
   if (agent && !members.has(agent)) return [`No runs recorded for ${agent}.`];
   const summary = (name, row) => {

@@ -47,6 +47,8 @@ export function saveReport(id, cwd) {
     const before = events.slice(0, until < 0 ? undefined : until);
     const chosen = decidedIn(request(before));
     if (chosen.length) detail = `\n### What was decided\n\n${chosen.map((d) => `- ${plain(d)}`).join('\n')}\n${detail}`;
+    const weighed = request(before).filter((e) => e.verb === 'WEIGHED').flatMap((e) => e.ideas);
+    if (weighed.length) detail += `\n### How the ideas were weighed\n\nPoints from each member, for weight and priority together; the average decides.\n\n${weighed.map((f) => `- ${f.stays ? 'In' : 'Left out'}, ${f.score ?? 'not weighed'}${f.close ? ' (close call)' : ''}: ${plain(f.text)} (${Object.entries(f.by).map(([w, n]) => `${w} ${n}`).join(', ')})`).join('\n')}\n`;
     return `${day(at)}\n\n${says.map((t) => `**${plain(t)}**\n`).join('\n')}${asks.map((t) => `\n**To decide:** ${plain(t)}\n`).join('')}${detail}`;
   });
   if (!parts.length) return;
@@ -57,7 +59,7 @@ export function saveReport(id, cwd) {
   return file;
 }
 
-const STEP = { draft: 'Spec', improve: 'Improving the spec', plan: 'Planning', work: 'Work', look: 'Reviews', finish: 'Fixes and report', open: 'First thoughts', cross: 'Discussion', score: 'Rating each other' };
+const STEP = { draft: 'Spec', improve: 'Improving the spec', plan: 'Planning', work: 'Work', weigh: 'Weighing', look: 'Reviews', finish: 'Fixes and report', open: 'First thoughts', cross: 'Discussion', score: 'Rating each other' };
 const time = (ms) => (ms < 90_000 ? `${Math.round(ms / 1000)} s` : `${Math.round(ms / 60_000)} min`);
 const short = (n) => (n < 1000 ? String(n) : n < 1e6 ? `${Math.round(n / 1000)}k` : `${(n / 1e6).toFixed(1)}M`);
 const count = (n, one) => `${n} ${one}${n === 1 ? '' : 's'}`;
@@ -78,7 +80,7 @@ export function metrics(events) {
     const t = Object.fromEntries(['in', 'cached', 'out'].map((k) => [k, sum(list, (e) => e.tokens?.[k])]));
     return { ...t, total: t.in + t.cached + t.out };
   };
-  const phase = (e) => (rework(e) ? 'rework' : e.what === 'Work' ? 'making' : e.what === 'Rating each other' ? 'rating' : e.what === 'Reviews' || (e.what === 'Planning' && e.works) ? 'checking' : 'thinking');
+  const phase = (e) => (rework(e) ? 'rework' : e.what === 'Work' ? 'making' : e.what === 'Rating each other' ? 'rating' : e.what === 'Reviews' || (['Planning', 'Weighing'].includes(e.what) && e.works) ? 'checking' : 'thinking');
   const seconds = {};
   const steps = part.filter((e) => e.verb === 'STEP');
   steps.forEach((e, i) => { if (e.step !== 'wait') seconds[e.step] = Math.round((seconds[e.step] ?? 0) + ((steps[i + 1] ?? part.at(-1)).at - e.at) / 1000); });
@@ -89,7 +91,7 @@ export function metrics(events) {
   return {
     version: part.find((e) => e.version)?.version, seconds, turns: turns.length, notMeasured: turns.filter((e) => !complete(e)).length, tokens: tokens(turns),
     phases: group(phase), members: group((e) => e.agent),
-    lookups: sum(turns, (e) => e.looked), objections: many('NO'), decisions: many('DEC'),
+    lookups: sum(turns, (e) => e.looked), ideas: { weighed: sum(part.filter((e) => e.verb === 'WEIGHED'), (e) => e.ideas.length), stay: sum(part.filter((e) => e.verb === 'WEIGHED'), (e) => e.ideas.filter((f) => f.stays).length) }, questions: part.filter((e) => e.verb === 'ASK' && e.to === 'you').length, objections: many('NO'), decisions: many('DEC'),
     changed: [...part.filter((e) => e.verb === 'DEC').reduce((m, e) => decide(m, e) ?? m, new Map()).values()].reduce((a, d) => a + d.was.length, 0),
     tasks: many('TASK'), makers: new Set(edits.map((e) => e.to)).size, reviews: many('REVIEW'), defects: sum(part.filter((e) => e.verb === 'REVIEW'), (e) => e.found),
     interrupted: turns.filter((e) => e.why === 'interrupted').length, failed: turns.filter((e) => e.why === 'error').length,
@@ -176,7 +178,7 @@ export function insightsText(id) {
     ...(tips.length ? ['## What the members say', '', ...tips.map((t) => `- ${t}`), ''] : []),
     '## The last request in numbers', '',
     `- Uncached tokens: ${['thinking', 'making', 'checking', 'rework', 'rating'].map((p) => `${p} ${share(p)}`).join(', ')}`,
-    `- Thinking: ${m.lookups} web lookups, ${m.objections} objections, ${m.decisions} decisions, ${m.changed} of them changed later`,
+    `- Thinking: ${m.lookups} web lookups, ${m.ideas.weighed} ideas weighed, ${m.ideas.stay} stayed, ${m.questions} questions to you, ${m.objections} objections, ${m.decisions} decisions, ${m.changed} of them changed later`,
     `- Making: ${m.tasks} tasks, ${m.makers} makers of files, ${m.reviews} reviews with ${m.defects} points to fix`,
     `- Score: ${m.score.team ?? '–'} by the team, ${m.score.person ?? '–'} by you (sabha rate)`, '',
     '## Where time and tokens went', '', 'Totals include cached input and available partial readings. Metered turns and review shares count only complete readings. Across turns groups usage spanning gaps. Turns include failed and interrupted runs. Older logs may omit retries.', '', ...table('Kind of work', 'what'), '', ...table('Member', 'agent'), ''].join('\n');

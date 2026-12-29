@@ -43,6 +43,7 @@ ${tasks.map((t) => `#${t.id} by ${t.to}: ${t.text}${changes[t.id] ? `\n  Observe
 ${seen ? `${seen}\n` : ''}Judge the result as YOU will meet it, against what YOU asked and not against the plan. Verify in the files. At most 3 points, worst first:
   FIX>all #${tasks[0]?.id ?? 1} path:line what is wrong, when it shows, and what to do instead
   IDEA>all what would lift it most; taking something away counts too
+Everybody weighs all points afterwards, so say in each what YOU gain by it.
 OK>all #${tasks[0]?.id ?? 1} if nothing is worth changing.${rate && others.length ? `
 And be exact and fair, as this decides who gets which work next time: ${others.map((t) => `RATE>${t.to} #${t.id} score reason`).join(', ')}
 (1 wrong or useless, 2 weak, 3 does the job, 4 good, 5 could hardly be better).` : ''}
