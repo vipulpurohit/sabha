@@ -8,7 +8,6 @@ Problems found while using sabha for real work, most important first. `sabha ins
 |---|---|---|
 | 2 | **An open window keeps running the old version after an update.** | Say in the window that a newer version is installed and how to reopen it. |
 | 3 | **`/font` is forgotten** when the window closes. | Remember the size, if the person wants that. |
-| 4 | **The files under Releases are still 0.1.1.** | Publish a new release after the next round of fixes. |
 | 5 | **Files made by a shell command are not known as the team's,** so `sabha move` leaves them behind. Only files made with the tools' own editing are recorded. | Compare the folder before and after a turn, if this happens in real use. |
 | 6 | **A member does not know the numbers of its own messages,** so it cannot tell what a colleague means by `^13` when 13 is its own. Found by a tip in `sabha insights`. | Tell it the numbers of its lines in its next turn. |
 | 7 | **The last fixes are not checked by anybody.** That is on purpose: one check, one fix. | Only change it if real work shows that the fixes break things. |
@@ -22,6 +21,7 @@ Not tested yet: pasting in a real Windows or Linux terminal, and the MCP connect
 |---|---|
 | 0.5.0 | Asked for a "bike dealer", the team made a page for bicycles; the person meant motorbikes. What can mean two things is asked first |
 | 0.5.0 | One member fetched photos for five minutes in many short steps while the others waited; the limits counted only single commands, and Claude moved a command that ran out of time to the background and waited on. sabha times it itself for every member: 4 minutes for a step, 3 for all fetching of a turn, then it goes on with what it has |
+| next | A question of the team was sometimes shown without the line that says how to answer it, when the window looked just before the team's process ended |
 | 0.5.1 | A small model that was to build said after four seconds that it cannot edit, without trying: its earlier turns had only let it read. It is told once that it can write now, before somebody else gets the work |
 | 0.5.1 | `auto` could go to the largest models by itself. High and xhigh wait for the person's yes, with a warning at the plan; with `--yes` it never goes above mid |
 | 0.5.0 | Model and effort had to be set for each AI one by one, and only three tools were known. One level for all, `auto` by how hard the task is, Qwen and Copilot in the list, other tools named |

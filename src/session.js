@@ -14,9 +14,10 @@ export const STEPS = { draft: 'Writing the spec', improve: 'Improving the spec',
   open: 'First thoughts', cross: 'Discussion', score: 'Rating each other' };  // the last three: sessions from before 0.4.0
 
 export function stand(id) {
+  const on = !!running(id);                                                 // before the log: what a team writes just before it ends is not missed
   const s = fold(read(id));
   s.id = id;
-  s.running = !!running(id);
+  s.running = on;
   s.stopped = !s.running && !['wait', 'gate'].includes(s.step);
   s.open = s.running || s.step !== 'wait' || !!s.asks;
   s.goal = s.said[0]?.text ?? '';
@@ -119,13 +120,15 @@ export const clock = (since) => ((t) => `${Math.floor(t / 60)}:${String(t % 60).
 /** What a member does, and for how long if one single thing takes long: then the person sees what everybody waits for. */
 export const doingNow = (l) => `${l.doing}${Date.now() - l.at > 60_000 ? `, ${clock(l.at)} for this step` : ''}`;
 const first = (text, n = 90) => ((t) => (t.length > n ? t.slice(0, n - 1) + '…' : t))(text.replace(/\s+/g, ' '));
-export const phase = (s) => (s.stopped ? `stopped at: ${STEPS[s.step]}` : s.running ? `working: ${STEPS[s.step]}` : s.step === 'gate' ? 'waiting for your approval' : s.asks ? 'waiting for your answer' : 'finished');
+/** The team has asked and is only about to end: it is the person's turn already. */
+const atWork = (s) => s.running && !((s.step === 'gate' || (s.step === 'wait' && s.asks)) && !s.fresh.length);
+export const phase = (s) => (s.stopped ? `stopped at: ${STEPS[s.step]}` : atWork(s) ? `working: ${STEPS[s.step]}` : s.step === 'gate' ? 'waiting for your approval' : s.asks ? 'waiting for your answer' : 'finished');
 
 export function list() {
   return ids().map((id) => {
     const events = read(id);
     const s = stand(id);
-    const state = s.running ? 'working' : s.stopped ? 'stopped' : s.step === 'gate' || s.asks ? 'you' : 'finished';
+    const state = atWork(s) ? 'working' : s.stopped ? 'stopped' : s.step === 'gate' || s.asks ? 'you' : 'finished';
     return { id, state, phase: phase(s), at: events.at(-1).at, ago: ago(events.at(-1).at), goal: first(s.goal, 300), cwd: s.cwd, gone: !fs.existsSync(s.cwd) };
   });
 }

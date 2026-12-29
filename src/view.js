@@ -563,8 +563,10 @@ export async function attach(id) {
       const lines = news();
       if (lines.length) out(lines.join('\n') + '\n');
       if (s.step === 'gate' && !s.running) out(proposal(s) ? `Approve with: sabha say ${id} ${s.judged.level}, or sabha say ${id} mid\n` : `Approve with: sabha say ${id} ok\n`);
-      if (s.asks && !s.running) out(`Answer with: sabha say ${id} "..."\n`);
-      if (!s.running || (s.step === 'wait' && !s.fresh.length)) return; // with a fresh message the team is only about to start
+      if (!s.running || (s.step === 'wait' && !s.fresh.length)) {            // with a fresh message the team is only about to start
+        if (s.asks) out(`Answer with: sabha say ${id} "..."\n`);
+        return;
+      }
       await new Promise((r) => setTimeout(r, 300));
     }
   }
