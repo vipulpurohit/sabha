@@ -1,5 +1,5 @@
 > [!NOTE]
-> I created this project for myself, to solve my own problem: coordinating between multiple AIs. So far it works well for me, but it has bugs and might not work perfectly for you. Bug reports, feedback, fixes and suggestions are always [welcome](https://github.com/vipulpurohit/sabha/issues).
+> I built sabha for myself, to get several AIs to work together as one team. It does that well for me, and I hope it will for you too. It is still young, so you may run into an issue now and then. Please use it, and [tell me](https://github.com/vipulpurohit/sabha/issues) about anything that could make it better: problems, ideas and fixes are all welcome.
 
 <div align="center">
 
@@ -110,4 +110,4 @@ sabha join lotus-16    # open one again
 
 <br>
 
-<div align="center"><sub><b>सभा</b> (sabha) is Sanskrit for an assembly that talks things through before it decides.</sub></div>
+<div align="center"><sub><b>सभा</b> (sabha) is Sanskrit for an assembly that talks things through before it decides.<br>Free to use and change under the <a href="LICENSE">MIT license</a>.</sub></div>
