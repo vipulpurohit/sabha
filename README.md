@@ -3,6 +3,8 @@
 
 <div align="center">
 
+<img src="docs/images/logo.svg" width="180" alt="The logo: a kolam, one unbroken line that loops around a diamond, a circle, a triangle and a prompt sign.">
+
 <h1>sabha &nbsp;सभा</h1>
 
 **One prompt. A whole team of AIs.**
