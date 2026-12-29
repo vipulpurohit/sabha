@@ -1,3 +1,6 @@
+> [!NOTE]
+> I created this project to solve my own problem: coordinating between multiple AIs. So far it works well for me, but it might not work perfectly for you. Any suggestion or improvement is always [welcome](https://github.com/vipulpurohit/sabha/issues).
+
 <div align="center">
 
 <h1>sabha &nbsp;सभा</h1>
