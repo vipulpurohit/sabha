@@ -1,5 +1,5 @@
 > [!NOTE]
-> I created this project to solve my own problem: coordinating between multiple AIs. So far it works well for me, but it might not work perfectly for you. Any suggestion or improvement is always [welcome](https://github.com/vipulpurohit/sabha/issues).
+> I created this project for myself, to solve my own problem: coordinating between multiple AIs. So far it works well for me, but it has bugs and might not work perfectly for you. Bug reports, feedback, fixes and suggestions are always [welcome](https://github.com/vipulpurohit/sabha/issues).
 
 <div align="center">
 
