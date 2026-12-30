@@ -8,7 +8,13 @@ import { config, dir, HOME, ids, post, projectRoot, read, readLive, running } fr
 import { fold, membersOf, proposal } from './team.js';
 import { write } from './sutra.js';
 
-const YES = /^(ok(ay)?|y(es)?|approved?|go( ahead)?|start|haan?|theek hai)[.! ]*$/i;
+// A plain yes is understood here, at once and for free. Whatever else is said at a plan goes to the lead, who also knows a yes in other words.
+const YES = /^(ok|okay|okey|k|y|yes|yeah|yep|yup|ya|sure|fine|good|great|perfect|nice|cool|agreed?|approved?|accept(ed)?|confirm(ed)?|go|start|begin|continue|proceed|carry|build|done|lgtm|haa?n?|theek|thik|chalo|karo|shuru|👍|✅)$/u;
+const FILLER = /^(ahead|on|do|it|this|that|the|plan|all|now|please|pls|thanks|thank|you|looks|sounds|to|me|let'?s|with|and|then|working|building|hai|ji|kar|bhai|team)$/;
+export function saysYes(text) {
+  const words = text.toLowerCase().replace(/\ufe0f/g, '').split(/[\s.,!]+/).filter(Boolean);
+  return words.length > 0 && words.length <= 7 && words.some((w) => YES.test(w)) && words.every((w) => YES.test(w) || FILLER.test(w)) && !/^do you/i.test(text.trim());
+}
 const STOP = /^(stop|ruko)( (all|everything|everyone|now))?[.! ]*$/i;
 export const STEPS = { draft: 'Writing the spec', improve: 'Improving the spec', weigh: 'Weighing the ideas', gate: 'Waiting for your approval', work: 'Doing the tasks', look: 'Checking the result', finish: 'Fixing and reporting', plan: 'Planning', wait: 'Your turn',
   open: 'First thoughts', cross: 'Discussion', score: 'Rating each other' };  // the last three: sessions from before 0.4.0
@@ -54,8 +60,8 @@ export async function say(id, text, who = 'you') {
   const s = stand(id);
   if (who === 'you' && s.step === 'gate') {
     const wish = proposal(s);
-    const level = wish && /^(?:(?:ok(?:ay)?|yes|start at)[ ,]+)?(low|mid|medium|high|xhigh)[.! ]*$/i.exec(text.trim())?.[1].toLowerCase().replace('medium', 'mid');
-    if (level || YES.test(text.trim())) return approve(id, level ?? wish?.level);
+    const level = wish && /^(?:(?:ok(?:ay)?|yes|start|go|begin|continue|use|take|at|with|on|it|ahead)[ ,]+)*(low|mid|medium|high|xhigh)(?: level)?(?: please)?[.! ]*$/i.exec(text.trim())?.[1].toLowerCase().replace('medium', 'mid');
+    if (level || saysYes(text)) return approve(id, level ?? wish?.level);
   }
   const to = /^@([\w-]+)[\s,:]+/.exec(text);
   const name = to?.[1].toLowerCase();
@@ -122,13 +128,22 @@ export const doingNow = (l) => `${l.doing}${Date.now() - l.at > 60_000 ? `, ${cl
 const first = (text, n = 90) => ((t) => (t.length > n ? t.slice(0, n - 1) + '…' : t))(text.replace(/\s+/g, ' '));
 /** The team has asked and is only about to end: it is the person's turn already. */
 const atWork = (s) => s.running && !((s.step === 'gate' || (s.step === 'wait' && s.asks)) && !s.fresh.length);
-export const phase = (s) => (s.stopped ? `stopped at: ${STEPS[s.step]}` : atWork(s) ? `working: ${STEPS[s.step]}` : s.step === 'gate' ? 'waiting for your approval' : s.asks ? 'waiting for your answer' : 'finished');
+/** How the session stands, in one word: running, approval, answer, paused, stopped, error or done. */
+export function condition(s, everybody = [...faces(s).keys()]) {
+  if (atWork(s)) return 'running';
+  if (s.step === 'gate') return 'approval';
+  if (everybody.length && everybody.every((m) => s.out[m])) return 'error';
+  if (s.stopped) return s.halt === 'STOP' ? 'paused' : s.halt === 'ERROR' ? 'error' : 'stopped';
+  return s.asks || s.question ? 'answer' : 'done';
+}
+export const phase = (s) => (s.stopped ? `stopped at: ${STEPS[s.step]}` : atWork(s) ? `working: ${STEPS[s.step]}` : s.step === 'gate' ? 'waiting for your approval' : s.asks ? 'waiting for your answer' : 'completed');
 
 export function list() {
   return ids().map((id) => {
     const events = read(id);
     const s = stand(id);
-    const state = atWork(s) ? 'working' : s.stopped ? 'stopped' : s.step === 'gate' || s.asks ? 'you' : 'finished';
+    const now = condition(s);
+    const state = { running: 'working', approval: 'you', answer: s.asks ? 'you' : 'finished', done: 'finished' }[now] ?? now;
     return { id, state, phase: phase(s), at: events.at(-1).at, ago: ago(events.at(-1).at), goal: first(s.goal, 300), cwd: s.cwd, gone: !fs.existsSync(s.cwd) };
   });
 }

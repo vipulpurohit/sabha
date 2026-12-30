@@ -7,7 +7,7 @@ import { close, expand, open } from './input.js';
 import { formatReset, parseLimitError, sessionUsage, usageHistory } from './usage.js';
 import { decisions, insightsText, reportName, results, saveReport } from './report.js';
 import { config, post, read, readDiary, readLive, readNote } from './store.js';
-import { clock, doingNow, faces, phase, rate, say, stand, start, status, STEPS, stop, warning } from './session.js';
+import { clock, condition, doingNow, faces, phase, rate, say, stand, start, status, STEPS, stop, warning } from './session.js';
 import { definition, VERBS } from './sutra.js';
 import { checkSetting, fold, proposal, SETTINGS } from './team.js';
 import { available } from './agents.js';
@@ -86,6 +86,28 @@ export function fit(s, width = (process.stdout.columns || 80) - 1) {
 
 const ALERT = 179, GOOD = 114;
 const alert = (text) => bold(ink(ALERT)(text));
+/** The words for each condition of a session, always in the same place above the input line. */
+export const LABELS = { running: ['●', 'RUNNING', 25, 255], approval: ['▲', 'YOUR APPROVAL IS NEEDED', 214, 16], answer: ['?', 'YOUR ANSWER IS NEEDED', 214, 16], paused: ['‖', 'PAUSED', 97, 255],
+  stopped: ['■', 'STOPPED', 160, 255], error: ['✗', 'ERROR', 160, 255], done: ['✓', 'COMPLETED', 28, 255] };
+const chip = (text, back, front) => `\x1b[48;5;${back};38;5;${front};1m ${text} \x1b[0m`;
+const label = (c) => { const [mark, word, back, front] = LABELS[c]; return chip(`${mark} ${word}`, back, front); };
+
+/** The way of a request from plan to fix: what is done, where it is now, what was not needed, what comes. */
+const WAY = [['draft', 'Plan'], ['improve', 'Improve'], ['weigh', 'Weigh'], ['gate', 'Approve'], ['work', 'Build'], ['look', 'Check'], ['finish', 'Fix']];
+export function way(s, c) {
+  const last = s.path.findLast((p) => p !== 'wait');
+  const at = c === 'done' ? WAY.length : last === 'plan' ? (s.path.includes('work') ? 4 : 0) : WAY.findIndex(([k]) => k === ({ judge: 'look', open: 'draft', cross: 'improve', score: 'look' }[last] ?? last));
+  const been = new Set(s.path.map((p) => (p === 'judge' ? 'look' : p)));
+  return WAY.map(([k, name], i) => (i === at ? ink({ running: YOU, approval: 214, answer: 214, paused: 141 }[c] ?? DANGER)(bold(`${LABELS[c][0]} ${name}`)) : i > at ? dim(`· ${name}`) : been.has(k) ? `${ink(GOOD)('✓')} ${name}` : dim(`– ${name}`))).join('  ');
+}
+
+/** A frame around what the person has to decide. */
+export function card(c, lines, width) {
+  const w = Math.min(width, 100), edge = ink(214);
+  const title = label(c);
+  return [`${edge('╭─')}${title}${edge(`${'─'.repeat(Math.max(0, w - 3 - wide(title)))}╮`)}`, ...['', ...lines, ''].map((l) => `${edge('│')}${pad(fit(`  ${l}`, w - 3), w - 2)}${edge('│')}`), edge(`╰${'─'.repeat(w - 2)}╯`)];
+}
+const key = (word) => chip(word, 238, 255);
 
 /** At the plan: the warning about a level that costs much, if the team proposes one. */
 function costly(gate, events) {
@@ -147,7 +169,7 @@ export function headline(s, live, members, width) {
   const task = s.tasks.get(job?.task);
   const goal = s.said.findLast((e) => e.who === 'you' && e.n <= s.goalAt)?.text
     ?? s.said.findLast((e) => e.n <= s.goalAt)?.text ?? s.goal ?? '';
-  let action = STEPS[s.step] ?? 'Working';
+  let action = s.step === 'wait' ? 'Starting' : STEPS[s.step] ?? 'Working';
   if (task) {
     const from = task.who;
     action = `${from && from !== actor ? name(from) + ' → ' : ''}${name(actor)} · work on #${task.id}`;
@@ -188,6 +210,7 @@ function turn(who, said, ctx) {
       if (t.status === 'todo') lines.push(fit(`  ${pad(bold(`#${t.id}`), 4)}${name(t.to)}${t.edit ? dim('changes files: ') : ''}${words(t)}`, room));
     }
   }
+  if (said.length && said.every((l) => l.verb === 'GO')) return lines;                      // the approval right after it says it
   if (!plan.length && !says.length) for (const l of only('DEC')) lines.push(...wrap(words(l), '    ', `  ${name(who)}${bold('changed: ')}`));
   const answers = toYou.filter((l) => l.verb === 'ANS');
   if (answers.length) lines.push('', ...answers.flatMap((l, k) => wrap(words(l), '  ', k ? '  ' : `${face(who, members)}: `)));
@@ -224,7 +247,7 @@ export function render(e, ctx) {
     return e.who === 'you' ? mine(said) : ['', ...message(said, '  ', `${face(e.who, members)}: `), ''];
   }
   if (e.verb === 'STEP') return e.step === 'wait' ? (e.problems ? [dim(`The way of working can improve in ${e.problems} point${e.problems === 1 ? '' : 's'}: /insights`)] : []) : e.step === 'gate' ? [...costly(e, events), '', `${bold('Approve this plan?')} Type ok to start, or say what should change.`] : ['', line(STEPS[e.step])];
-  if (e.verb === 'APPROVE') return mine(`approved the plan${e.level ? ` at level ${e.level}` : ''}`);
+  if (e.verb === 'APPROVE') return mine(`approved the plan${e.level ? ` at level ${e.level}` : ''}${e.by ? `, as ${members.get(e.by)?.name ?? e.by} understood your words` : ''}`);
   if (e.verb === 'FOLDER') return mine(`moved this session to ${e.cwd}`);
   if (e.verb === 'STOP') return mine('stopped the work');
   if (e.verb === 'REVIEW') return row(face(e.by, members), 'review', e.ok ? `✓ #${e.task} passed` : `✗ #${e.task} needs ${e.found === 1 ? 'a fix' : `${e.found} fixes`}`);
@@ -446,6 +469,7 @@ export async function attach(id) {
   if (tty) refreshLiveLimits(members(), read(id));
   const bottom = (s, faces_) => {
     const live = readLive(id);
+    const width = Math.max(1, (process.stdout.columns || 80) - 1);
     const spin = '⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏'[tick % 10];
     const tasks = [...s.tasks.values()].filter((t) => t.status !== 'dropped' && t.n > s.goalAt);
     const rest = (m) => {
@@ -457,23 +481,27 @@ export async function attach(id) {
     };
     const done = tasks.filter((t) => t.status === 'done' && !Object.values(live).some((l) => l.task === t.id)).length;
     // the one place that always says what the person has to do
-    const now = s.running ? `${bold(`Working${tasks.length ? `, ${done} of ${tasks.length} tasks done` : ''}.`)} You need not do anything; type to join in.`
-      : s.step === 'gate' ? alert(proposal(s) ? `▶ Your turn: type ok to start at ${s.judged.level}, mid to start at mid, or say what to change.` : '▶ Your turn: type ok to start this plan, or say what to change.')
-        : [...faces_.keys()].every((m) => s.out[m]) ? alert('▶ Stopped: nobody could go on (see above). Type continue to try again.')
-        : s.stopped ? alert('▶ Stopped. Type go on, or say what to do instead.')
-          : s.question ? alert(`▶ Your turn: answer the question of ${faces_.get(s.question)?.name ?? s.question} above.`)
-            : bold(ink(GOOD)('✓ Finished.')) + ' Type what to do next.';
+    const c = condition(s, [...faces_.keys()]);
+    const says = { running: `${tasks.length ? `${done} of ${tasks.length} tasks done. ` : ''}You need not do anything; type to join in.`, paused: 'You stopped it. Type continue to go on.', stopped: 'It ended in the middle. Type continue to go on.',
+      error: 'Nobody could go on, see above. Type continue to try again.', done: 'Type what to do next.', approval: `Type ${proposal(s) ? `${s.judged.level} or mid` : 'ok'} to start, or say what to change.`, answer: 'Type your answer.' };
+    const asked = c === 'answer' && read(id).findLast((e) => e.verb === 'ASK' && e.to === 'you');
+    const inner = Math.min(width, 100) - 6;
+    const choices = c === 'approval' ? ['The plan above is ready. Nothing has been built yet.', bold('Shall the team start?'), '',
+      ...(proposal(s) ? [`${key(s.judged.level)}  yes, at level ${s.judged.level}: uses your limits much faster`, `${key('mid')}  yes, at level mid`] : [`${key('ok')}  yes, start building`]), dim('or say what to change, such as: make it blue')]
+      : asked ? [...wrap(inWords(asked.text, { defs: s.defs, members: faces_, events: [] }), '', `${face(asked.who, faces_)}  `, inner), '', dim('Type your answer and press Enter. The team waits for it.')] : null;
     // while they work one line for every member, so that it is plain who works and who does not
     const team = [...faces_.keys()].filter((m) => s.running || s.out[m]).map((m) => (live[m] ? `${ink(faces_.get(m).color)(spin)} ${pad(face(m, faces_), column(faces_))}${clock(live[m].since)}  ${live[m].task ? `#${live[m].task} ` : ''}${doingNow(live[m])}`
       : dim(`${s.out[m] ? '✗' : '·'} ${pad(`${faces_.get(m).mark} ${faces_.get(m).name}`, column(faces_))}${rest(m)}`)));
-    const width = Math.max(1, (process.stdout.columns || 80) - 1);
     const room = Math.max(1, (process.stdout.rows || 24) - rl.getCursorPos().rows - 2);
-    const footer = [now, dim(`${id} · /usage · /help · /report · /more · /quit`)].slice(0, room > 4 ? 2 : 1);
+    const framed = choices && room >= choices.length + 8 && width >= 50;
+    const now = framed ? card(c, choices, width) : [`${label(c)} ${says[c]}`];
+    const footer = [...now, dim(`${id} · /usage · /help · /report · /more · /quit`)].slice(0, room > 4 ? now.length + 1 : 1);
     const heading = s.running && room >= footer.length + 2 ? [bold(headline(s, live, faces_, width))] : [];
-    const active = team.slice(0, Math.max(0, room - footer.length - heading.length - 1));
-    const panel = usagePanel(totals, width, room - footer.length - heading.length - active.length);
+    const progress = s.path.length && room >= footer.length + heading.length + 3 ? [way(s, c), ''] : [];
+    const active = team.slice(0, Math.max(0, room - footer.length - heading.length - progress.length - 1));
+    const panel = framed ? [] : usagePanel(totals, width, room - footer.length - heading.length - progress.length - active.length); // no numbers beside a question
     const prefix = [...(blank ? [] : ['']), dim('─'.repeat(Math.min(width, 119)))];
-    const body = [...heading, ...active, ...panel, ...footer];
+    const body = [...progress, ...heading, ...active, ...panel, ...footer];
     return [...prefix.slice(Math.max(0, prefix.length + body.length - room)), ...body].map((l) => fit(l, width));
   };
   const erase = () => {
@@ -485,9 +513,16 @@ export async function attach(id) {
     rl.prevRows = 0;                                                         // readline would otherwise climb over lines that are gone
     drawn = entered = 0;
   };
+  let shownAs;
   const draw = (above = []) => {
     const s = stand(id);
     const lines = bottom(s, members());
+    const c = condition(s, [...members().keys()]);
+    if (c !== shownAs) {
+      out(`\x1b]0;${LABELS[c][0]} ${LABELS[c][1].toLowerCase()} · ${id}\x07`); // the title of the window, to see it from another tab
+      if (shownAs === 'running') out('\x07');                               // it waits, ended or failed: the terminal's own beep, once
+      shownAs = c;
+    }
     if (!above.length && !entered && drawn === lines.length) {              // only the clock moved: leave the input line alone
       const up = drawn + rl.getCursorPos().rows;
       out(`\x1b7\x1b[${up}A\r${lines.map((l) => `${l}\x1b[K`).join('\r\n')}\x1b8`);
@@ -599,6 +634,7 @@ export async function attach(id) {
   closed = true;
   clearInterval(timer);
   process.stdout.off('resize', resized);
+  out('\x1b]0;\x07');
   erase();
   rl.close();
   close();

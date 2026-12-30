@@ -1,12 +1,14 @@
 import assert from 'node:assert/strict';
 import { usage } from '../src/usage.js';
+import { condition, saysYes } from '../src/session.js';
 import { test } from 'node:test';
 import { CLIS, available, parseMember, run, team } from '../src/agents.js';
 import { expand, take } from '../src/input.js';
 import { insights, request } from '../src/report.js';
 import { rows, score, table } from '../src/scores.js';
+import { fold } from '../src/team.js';
 import { parse, write } from '../src/sutra.js';
-import { brief, font } from '../src/view.js';
+import { brief, card, font, way, wide } from '../src/view.js';
 
 test('Sutra is read as models really write it', () => {
   const { lines, detail } = parse('Sure!\n```\n1. **ASK>codex** ^12 is it safe?\nTASK>claude #2 +edit kind:code review:codex after:1,#3 build it\n```\n---\nmore\n---\nand more');
@@ -115,4 +117,31 @@ test('a step that hangs and endless fetching are stopped, and the same conversat
   const fetching = await turn('curl https://example.com', { stepLimit: 5000, fetchLimit: 600 });
   assert.match(fetching.got.text, /fetching took longer[^]*Fetch nothing more/, 'each step is short, all together are not');
   await assert.rejects(turn('make', { stepLimit: 200 }, true), { reason: 'timeout', message: /one step/ }, 'who never learns is out');
+});
+
+test('a yes is understood in many forms, and a question, a doubt or a change never is one', () => {
+  for (const t of ['ok', 'Continue', 'done', 'yes please', 'go ahead!', 'looks good, start', "let's go", 'ok, do it', 'haan ji', 'theek hai', 'chalo shuru karo', '👍', 'LGTM', 'yes, build it now']) assert.ok(saysYes(t), t);
+  for (const t of ['', '?', 'ok?', 'is it done', 'done?', 'not now', 'no', 'ok but make it blue', 'start with the header', "don't start", 'the plan', 'go on without the slider', 'stop', 'good question', 'yes or no', 'do you start now']) assert.ok(!saysYes(t), t);
+});
+
+test('one word says how a session stands, and the way shows how far it is', () => {
+  const at = (running, ...events) => { const s = fold(events.map((e, i) => ({ n: i + 1, who: 'sabha', ...e }))); s.running = running; s.stopped = !running && !['wait', 'gate'].includes(s.step); return s; };
+  const step = (name, more) => ({ verb: 'STEP', step: name, ...more });
+  const plain = (t) => t.replace(/\x1b\[[\d;]*m/g, '');
+  const start = [step('draft', { goal: true }), step('improve'), step('weigh')];
+  const is = (s) => condition(s, ['a', 'b']);
+  assert.equal(is(at(true, ...start)), 'running');
+  const gate = at(false, ...start, step('gate'));
+  assert.equal(is(gate), 'approval');
+  assert.equal(plain(way(gate, 'approval')), '✓ Plan  ✓ Improve  ✓ Weigh  ▲ Approve  · Build  · Check  · Fix');
+  assert.equal(is(at(false, ...start, step('gate'), step('work'), { verb: 'STOP' })), 'paused');
+  assert.equal(is(at(false, ...start, { verb: 'ERROR', text: 'x' })), 'error');
+  assert.equal(is(at(false, ...start)), 'stopped', 'the computer went off');
+  assert.equal(is(at(false, ...start, { verb: 'OUT', agent: 'a', text: 'x' }, { verb: 'OUT', agent: 'b', text: 'x' })), 'error');
+  assert.equal(is(at(false, step('draft', { goal: true }), step('wait', { asks: 'a' }))), 'answer');
+  assert.equal(is(at(true, ...start, { verb: 'STOP' }, step('work'))), 'running', 'after a pause it is running again');
+  const small = at(false, step('draft', { goal: true }), step('work'), step('look'), step('weigh', { points: true }), step('finish'), step('wait'));
+  assert.equal(is(small), 'done');
+  assert.equal(plain(way(small, 'done')), '✓ Plan  – Improve  – Weigh  – Approve  ✓ Build  ✓ Check  ✓ Fix', 'what was not needed is not ticked');
+  for (const width of [50, 63, 140]) assert.equal(new Set(card('approval', ['short', 'a line that is much too long for the frame '.repeat(5)], width).map(wide)).size, 1, 'the frame is straight');
 });

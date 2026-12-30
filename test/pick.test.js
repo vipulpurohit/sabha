@@ -4,7 +4,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { test } from 'node:test';
 import { atLevel, codexLimits, inspectAgents, parseClaudeUsage, parseMember, team, unconnected } from '../src/agents.js';
-import { chooser, keys, levelsOf, modelPicker, sessionPicker, sessionTable, setModel, teamPicker, teamRows, teamSpec } from '../src/pick.js';
+import { chooser, keys, levelsOf, modelPicker, sessionPicker, sessionTable, setModel, setModels, teamPicker, teamRows, teamSpec } from '../src/pick.js';
 import { agentLimits } from '../src/usage.js';
 import { weigh, weighStep } from '../src/weigh.js';
 
@@ -49,7 +49,7 @@ test('sessions stand by their last news, each with mark and word', () => {
   const rows = [row('oak-10', 'finished', 9, 'bike shop'), row('oak-11', 'working', 1), row('oak-12', 'stopped', 5), row('oak-13', 'you', 2), row('oak-14', 'finished', 10)];
   const view = sessionPicker(() => rows, 'Your tasks', 'Enter open');
   const text = view.draw(100, 30).join('\n');
-  assert.match(text, /▲ 1 needs you   ● 1 working   ■ 1 stopped   ✓ 2 finished[^]*❯ ✓ Finished +oak-14[^]*✓ Finished +oak-10[^]*■ Stopped +oak-12[^]*▲ Needs you +oak-13[^]*● Working +oak-11/);
+  assert.match(text, /▲ 1 needs you   ● 1 running   ■ 1 stopped   ✓ 2 completed[^]*❯ ✓ Completed +oak-14[^]*✓ Completed +oak-10[^]*■ Stopped +oak-12[^]*▲ Needs you +oak-13[^]*● Running +oak-11/);
   view.press('down');
   assert.deepEqual(view.press('enter'), { value: 'oak-10' });
   view.press('home');
@@ -58,7 +58,7 @@ test('sessions stand by their last news, each with mark and word', () => {
   assert.deepEqual(view.press('enter'), { value: 'oak-10' });
   assert.equal(view.press('esc'), undefined, 'the first Esc clears the search');
   assert.deepEqual(view.press('esc'), { value: null });
-  assert.match(sessionTable(rows), /^✓ Finished +oak-14/);
+  assert.match(sessionTable(rows), /^✓ Completed +oak-14/);
 });
 
 test('a long list keeps the chosen row on the screen, and no row is wider than the window', () => {
@@ -90,6 +90,17 @@ test('model and effort are chosen from what each model has', () => {
   view.press('right');
   setModel(claude, claude.models[1]);
   assert.equal(teamSpec(rows), 'claude/haiku,codex', 'a model without efforts gets none');
+  // chosen while the list was still loading; no model of this tool knows max
+  const early = { cli: 'gemini', level: 'max' };
+  assert.ok(levelsOf(early).includes('max'));
+  setModels(early, [{ id: 'gemini-helium', levels: ['low', 'xhigh'], inName: true }]);
+  assert.deepEqual([early.level, levelsOf(early)], ['xhigh', [undefined, 'low', 'xhigh']]);
+  // the tool's own setting is shown by its real name, and stays the tool's choice
+  const plain = teamRows('codex', clis, parseMember).slice(0, 1);
+  Object.assign(plain[0], { models: [{ id: 'gpt', name: 'GPT 9', levels: LEVELS }], own: { model: 'gpt', level: 'medium' } });
+  assert.match(teamPicker(plain, clis, { title: 'Team', foot: '' }).draw(110).join('\n'), /Codex +GPT 9 \(default\) +─── medium default/);
+  assert.equal(teamSpec(plain), 'codex');
+  assert.match(modelPicker(plain[0], clis.codex).draw(110, 30).join('\n'), /its own default, now GPT 9[^]*GPT 9 +low medium high/);
   // Gemini has the effort in the name of the model
   gemini.models = [{ id: 'gemini-helium', levels: ['low', 'high'], inName: true }];
   setModel(gemini, gemini.models[0]).on = true;

@@ -4,7 +4,7 @@
 export const VERBS = {
   IDEA: 'suggests', FACT: 'found', ASK: 'asks', ANS: 'answers', OK: 'agrees', NO: 'objects', DEF: 'coins',
   PLAN: 'decides', TASK: 'task', DROP: 'cancels', TALK: 'asks all', SAY: 'reports', SET: 'sets',
-  SMALL: 'says it is small', DEC: 'decides', FEAT: 'wants in it', WEIGH: 'weighs', SIZE: 'says how hard it is',
+  SMALL: 'says it is small', DEC: 'decides', FEAT: 'wants in it', WEIGH: 'weighs', SIZE: 'says how hard it is', GO: 'understood your words as a yes',
   DONE: 'finished', STUCK: 'is stuck', FIX: 'wants fix', RATE: 'rates', TIP: 'advises',
 };
 

@@ -1,7 +1,7 @@
 // Lists to choose from with the arrow keys. What is drawn and what a key does are plain functions; only `run` touches the terminal.
 import path from 'node:path';
 import os from 'node:os';
-import { ALL_LEVELS, atLevel, LEVELS, POWERS, usual } from './agents.js';
+import { ALL_LEVELS, atLevel, LEVELS, nearest, POWERS, usual } from './agents.js';
 import { formatReset } from './usage.js';
 import { bold, dim, fit, ink, pad, progressBar, wide, wrap } from './view.js';
 
@@ -94,8 +94,9 @@ export function chooser({ title, items, head, foot = 'Enter choose', at, search 
 // ---- sessions
 
 export const STATES = {
-  you: { mark: '▲', word: 'Needs you', color: ALERT }, working: { mark: '●', word: 'Working', color: YOU },
-  stopped: { mark: '■', word: 'Stopped', color: DANGER }, finished: { mark: '✓', word: 'Finished', color: GOOD },
+  you: { mark: '▲', word: 'Needs you', color: ALERT }, working: { mark: '●', word: 'Running', color: YOU },
+  paused: { mark: '‖', word: 'Paused', color: 141 }, error: { mark: '✗', word: 'Error', color: DANGER },
+  stopped: { mark: '■', word: 'Stopped', color: DANGER }, finished: { mark: '✓', word: 'Completed', color: GOOD },
 };
 const ORDER = Object.keys(STATES);
 export const home = (dir) => (dir === os.homedir() || dir.startsWith(os.homedir() + path.sep) ? `~${dir.slice(os.homedir().length)}` : dir);
@@ -143,14 +144,23 @@ export function teamRows(spec, clis, parse) {
 
 const parts = (r) => { const m = r.models?.find((x) => x.inName && r.model?.startsWith(`${x.id}-`)); return m ? { model: m, level: r.level ?? r.model.slice(m.id.length + 1) } : { model: r.models?.find((x) => x.id === r.model), level: r.level }; };
 /** The efforts a model knows; undefined comes first and leaves it to the tool. */
-export const levelsOf = (r) => { const { model } = parts(r); if (r.fixed) return [undefined]; return [...(model?.inName ? [] : [undefined]), ...(model?.levels ?? LEVELS)]; };
+export const levelsOf = (r) => {
+  if (r.fixed) return [undefined];
+  const model = parts(r).model ?? standard(r);
+  const all = LEVELS.filter((l) => r.model || !r.models?.some((m) => m.levels.length) || r.models.some((m) => m.levels.includes(l)));
+  return [...(r.model && model?.inName ? [] : [undefined]), ...(model?.levels ?? all)];
+};
+/** The model a tool uses when the person chooses none, once the tool has told it. */
+const standard = (r) => (!r.model && r.own?.model ? r.models?.find((m) => m.id === r.own.model) : undefined);
+/** The list of models has come: an effort that none of them knows becomes the highest they do. */
+export const setModels = (r, models) => { r.models = models; if (r.level && !r.model && !levelsOf(r).includes(r.level)) r.level = nearest(levelsOf(r).filter(Boolean), r.level); };
 
 export const teamSpec = (rows) => rows.filter((r) => r.on).map((r) => `${r.cli}${r.model ? `/${r.model}` : ''}${r.level ? `@${r.level}` : ''}`).join(',');
 
 export function setModel(r, m) {
   const { level } = parts(r);
   if (!m.id) return Object.assign(r, { model: undefined, level });
-  const keep = m.levels.includes(level) ? level : m.inName ? (m.levels.includes('medium') ? 'medium' : m.levels[0]) : undefined;
+  const keep = m.levels.includes(level) ? level : level && m.levels.length ? nearest(m.levels, level) : m.inName ? (m.levels.includes('medium') ? 'medium' : m.levels[0]) : undefined;
   return Object.assign(r, { model: m.inName ? `${m.id}-${keep}` : m.id, level: keep });
 }
 
@@ -168,10 +178,10 @@ export function scale(r) {
   const now = list.indexOf(level);
   if (!list.length) return dim('no choice');
   const hue = [GOOD, GOOD, YOU, ALERT, DANGER][Math.max(0, LEVELS.indexOf(level))];
-  return `${list.map((_, i) => (i === now ? ink(hue)('●') : i < now ? ink(hue)('━') : dim('─'))).join(ink(now < 0 ? 240 : hue)(''))} ${now < 0 ? dim('default') : ink(hue)(level)}`;
+  return `${list.map((_, i) => (i === now ? ink(hue)('●') : i < now ? ink(hue)('━') : dim('─'))).join(ink(now < 0 ? 240 : hue)(''))} ${now < 0 ? dim(`${r.own?.level ?? ''} default`.trim()) : ink(hue)(level)}`;
 }
 
-const nameOf = (r) => { const { model } = parts(r); return model?.id ?? r.model ?? 'its own default'; };
+const nameOf = (r) => { const { model } = parts(r); return model?.name ?? model?.id ?? r.model ?? (r.own?.model ? `${standard(r)?.name ?? r.own.model} (default)` : 'its own default'); };
 
 const MEANS = { own: 'Each AI with the model and effort below.', auto: 'The first AI starts at mid and says how hard the task is. From then on everybody works at that level; high and xhigh only with your yes.',
   low: 'The small, fast model of each AI, and little thinking. For small, known things.', mid: 'The usual model of each AI at medium effort. For everyday work.',
@@ -198,19 +208,19 @@ export function teamPicker(rows, clis, { title, folder, note = () => '', foot, r
     draw(width) {
       const seen = rows.map((r) => settled(r, level()));
       const model = Math.min(28, Math.max(17, ...seen.map((r) => wide(nameOf(r)) + 2)));
-      const small = width < 63 + model;
+      const small = width < 68 + model;
       const bar = (w) => pad(w ? progressBar(w.percent, 5) : dim('–'), 14);
       const line = (r, i) => {
         const def = clis[r.cli];
         const name = fit(byTask(r) ? 'by the task' : nameOf(r), model - 1);
-        const text = `${r.on ? ink(GOOD)('✓') : dim('○')} ${pad(r.on ? ink(def.color ?? 250)(`${def.mark ?? '○'} ${def.name}`) : dim(`${def.mark ?? '○'} ${def.name}`), 12)}${pad(r.on ? name : dim(name), model)}${r.on ? pad(byTask(r) ? dim('auto') : scale(r), 17) : pad(dim('not in the team'), 17)}${small ? '' : ` ${bar(r.limits?.primary)}${bar(r.limits?.secondary)}`}`;
+        const text = `${r.on ? ink(GOOD)('✓') : dim('○')} ${pad(r.on ? ink(def.color ?? 250)(`${def.mark ?? '○'} ${def.name}`) : dim(`${def.mark ?? '○'} ${def.name}`), 12)}${pad(r.on ? name : dim(name), model)}${r.on ? pad(byTask(r) ? dim('auto') : scale(r), 22) : pad(dim('not in the team'), 22)}${small ? '' : ` ${bar(r.limits?.primary)}${bar(r.limits?.secondary)}`}`;
         return i === at ? `${ink(YOU)('❯')} ${bold(text)}` : `  ${text}`;
       };
       const r = seen[at], l = r?.limits;
-      const about = !r ? '' : clis[r.cli].untried ? 'connected from its documentation, not tried yet. It plans and checks, but changes no files' : byTask(r) ? '' : parts(r).model?.about ?? (r.model ? '' : 'uses the model set in the tool itself');
+      const about = !r ? '' : clis[r.cli].untried ? 'connected from its documentation, not tried yet. It plans and checks, but changes no files' : byTask(r) ? '' : [parts(r).model?.about ?? standard(r)?.about, r.model ? '' : 'its own default, as set in the tool itself'].filter(Boolean).join(' · ');
       const everybody = `${at < 0 ? `${ink(YOU)('❯')} ` : '  '}${at < 0 ? bold(pad('All together', 14)) : pad('All together', 14)}${ALL_LEVELS.map((x) => (x === level() ? ink(YOU)(`[${x}]`) : dim(x))).join(dim(' · '))}`;
       const reset = [l?.primary?.resetAt && `5 hours: new at ${formatReset(l.primary.resetAt)}`, l?.secondary?.resetAt && `week: new at ${formatReset(l.secondary.resetAt)}`].filter(Boolean).join(' · ');
-      return ['', `  ${bold(title)}`, ...(folder ? [`  ${dim('Files go into')} ${folder}`] : []), '', `  ${dim(`  ${pad('AI', 12)}${pad('MODEL', model)}${pad('EFFORT', 17)}${small ? '' : ` ${pad('5 HOURS USED', 14)}WEEK USED`}`)}`, ...(all ? [everybody] : []), ...seen.map(line), '',
+      return ['', `  ${bold(title)}`, ...(folder ? [`  ${dim('Files go into')} ${folder}`] : []), '', `  ${dim(`  ${pad('AI', 12)}${pad('MODEL', model)}${pad('EFFORT', 22)}${small ? '' : ` ${pad('5 HOURS USED', 14)}WEEK USED`}`)}`, ...(all ? [everybody] : []), ...seen.map(line), '',
         ...(at < 0 ? [...wrap(MEANS[level()], '  '), ...(level() === 'own' ? [] : [dim('  Change one AI below, and it keeps its own choice.')])] : []),
         ...(r?.on && !byTask(r) && levelsOf(r).some(Boolean) ? [`  ${dim('Effort:')} ${levelsOf(r).map((x) => (x === parts(r).level ? ink(YOU)(`[${x ?? 'default'}]`) : dim(x ?? 'default'))).join(dim(' · '))}`] : []),
         ...[about && `  ${clis[r.cli].name}: ${about}`, r && !byTask(r) && record(r) && `  Record: ${record(r)}`, reset && `  Limits: ${reset}`].filter(Boolean).map(dim), ...(note() ? [`  ${note()}`] : []), ...(also.length ? [dim(`  Also on this computer, not connected to sabha: ${also.join(', ')}`)] : []), '',
@@ -235,9 +245,11 @@ export function teamPicker(rows, clis, { title, folder, note = () => '', foot, r
 }
 
 export const modelPicker = (row, def) => {
-  let had;
-  const list = () => { had = row.models; return [...(row.models?.some((m) => m.inName) ? [] : [auto]), ...(row.models ?? [])]; };
-  const width = () => Math.max(17, ...list().map((m) => wide(m.id ?? ''))) + 2;
-  return chooser({ title: () => `${bold(`Model for ${def.name}`)}${row.models ? '' : dim('   the list is loading …')}`, at: parts(row).model ?? auto, foot: 'Enter take it', fresh: () => had !== row.models, items: () => list().map((m) => ({ value: m, find: `${m.id ?? 'its own default'} ${m.about ?? ''}`,
-    line: () => `${pad(m.id ?? 'its own default', width())}${dim(m.about ?? '')}` })) });
+  let had, own;
+  const list = () => { had = row.models; own = row.own; return [...(row.models?.some((m) => m.inName) ? [] : [auto]), ...(row.models ?? [])]; };
+  const called = (m) => (m.id ? m.name ?? m.id : row.own?.model ? `its own default, now ${row.models?.find((x) => x.id === row.own.model)?.name ?? row.own.model}` : 'its own default');
+  const width = () => Math.max(17, ...list().map((m) => wide(called(m)))) + 2;
+  const effort = Math.max(...(row.models ?? []).map((m) => m.levels.join(' ').length), 0) + 2;
+  return chooser({ title: () => `${bold(`Model for ${def.name}`)}${row.models ? '' : dim('   the list is loading …')}`, at: parts(row).model ?? auto, foot: 'Enter take it', fresh: () => had !== row.models || own !== row.own, items: () => list().map((m) => ({ value: m, find: `${called(m)} ${m.id ?? ''} ${m.about ?? ''}`,
+    line: (w) => fit(`${pad(called(m), width())}${pad(m.levels?.join(' ') || dim(m.id ? 'no choice' : '–'), effort)}${dim(m.about ?? '')}`, w) })) });
 };

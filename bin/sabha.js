@@ -11,7 +11,8 @@ import * as chart from '../src/chart.js';
 import { guest, serve } from '../src/mcp.js';
 import { close, expand, open } from '../src/input.js';
 import { exactNames, mine, record, shared, table } from '../src/scores.js';
-import { home, modelPicker, run, sessionPicker, sessionTable, setModel, STATES, teamPicker, teamRows, teamSpec, chooser } from '../src/pick.js';
+import { KNOWN } from '../src/models.js';
+import { home, modelPicker, run, sessionPicker, sessionTable, setModel, setModels, STATES, teamPicker, teamRows, teamSpec, chooser } from '../src/pick.js';
 import { approve, faces, here, list, move, rate, say, stand, start, status, stop } from '../src/session.js';
 import { sessionUsage, usageHistory } from '../src/usage.js';
 import { insightsText, metrics, saveReport } from '../src/report.js';
@@ -125,8 +126,10 @@ async function chooseTeam(clis, cfg, set, usual) {
     for (const r of rows) {
       if (!spec && every.level === 'own') Object.assign(r, own(r.cli));                                      // shows what the tool itself is set to
       const old = before?.find((b) => b.cli === r.cli);
-      if (old) Object.assign(r, { models: old.models, limits: old.limits });
-      if (!r.models) clis[r.cli].models(clis[r.cli].bin).then((m) => { rows.filter((x) => x.cli === r.cli).forEach((x) => { x.models = m; }); view?.again?.(); }, () => {});
+      const def = clis[r.cli];
+      Object.assign(r, { models: old?.models ?? (def.effort === false ? undefined : KNOWN[r.cli]), own: old?.own, limits: old?.limits });
+      if (!old) def.own?.(def.bin).then((o) => { rows.filter((x) => x.cli === r.cli).forEach((x) => { x.own = o; }); view?.again?.(); }, () => {});
+      if (!old) clis[r.cli].models(clis[r.cli].bin).then((m) => { rows.filter((x) => x.cli === r.cli).forEach((x) => setModels(x, m)); view?.again?.(); }, () => {});
       if (!r.limits) clis[r.cli].pollLimits?.(clis[r.cli].bin).then((l) => { rows.filter((x) => x.cli === r.cli).forEach((x) => { x.limits = l; }); view?.again?.(); }, () => {});
     }
   };

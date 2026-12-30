@@ -38,7 +38,7 @@ sabha "what you want" --team claude/opus@high,codex@max --lead codex --yes
 
 | Option | |
 |---|---|
-| `--team claude/opus@high,codex` | members, each with model and effort if you like: `low`, `medium`, `high`, `xhigh`, `max` |
+| `--team claude/opus@high,codex` | members, each with model and effort if you like: `low`, `medium`, `high`, `xhigh`, `max`, and what else a tool offers |
 | `--lead codex` | who drafts the plan, and at the end fixes and reports |
 | `--level auto` | one level for all: `low`, `mid`, `high`, `xhigh`, `auto` or `own` |
 | `--order codex,gemini,claude,codex` | who drafts, improves, builds, and has the last word |
@@ -48,7 +48,7 @@ sabha "what you want" --team claude/opus@high,codex@max --lead codex --yes
 
 `sabha set lead=codex` keeps one of them for every time: `team`, `lead`, `order`, `level`, `talk`, `auto`, `score`, and `wishes` for how the team should work.
 
-**Choosing the team.** Before a new piece of work, and with `sabha team`, you see one row for each AI. `↑↓` picks the AI, `←→` sets how much it thinks, `M` opens the list of its models, `Space` takes it in or out, and `W` lets you say it in your own words. Each model shows only the efforts it has. "Default" leaves the choice to the tool itself. Two members of the same tool, such as opus and sonnet, are written: `sabha set team=claude/opus,claude/sonnet`.
+**Choosing the team.** Before a new piece of work, and with `sabha team`, you see one row for each AI. `↑↓` picks the AI, `←→` sets how much it thinks, `M` opens the list of its models, `Space` takes it in or out, and `W` lets you say it in your own words. You see the real names, such as Opus 5.6 or gpt-6.2-sol, older ones too, and each model shows only the efforts it has, up to `max`, or `ultra` where a tool offers it. "Default" leaves the choice to the tool itself; the name beside it is what the tool uses now. sabha asks the tools for their lists each time, which costs no tokens. Two members of the same tool, such as opus and sonnet, are written: `sabha set team=claude/opus,claude/sonnet`.
 
 **The folder.** The team works in the folder you are in and puts its files there. `--folder ~/my-project`, or `-C`, names another one, for every command. In your home folder, Desktop, Documents or Downloads sabha warns you before new work starts, as the members could read everything in it.
 
@@ -69,7 +69,21 @@ sabha finds the size of a model in the tool's own description of it, so new mode
 
 **Which AI tools it finds.** Claude, Codex and Gemini take part by themselves. Qwen Code and GitHub Copilot are in the list too, but switched off: they are connected from their documentation and were never tried, so they plan and check but change no files. Others, such as OpenCode, Cursor or Ollama, are named if they are on your computer; [Add another AI](#add-another-ai) says how to connect them.
 
-**Your tasks.** `sabha ls` shows them with the last news first: ▲ needs you, ● working, ■ stopped, ✓ finished. Choose with `↑↓`, type to search, `Enter` opens. `join`, `stop`, `approve` and `move` show the same list when you give no name; the others take the latest task in the folder.
+**What it is doing right now.** Above the line where you type there is always one coloured label, and above it the way from plan to fix:
+
+| Label | What it means |
+|---|---|
+| `● RUNNING` | the team works; you need not do anything |
+| `▲ YOUR APPROVAL IS NEEDED` | a plan is ready and nothing is built yet; the frame says what to type |
+| `? YOUR ANSWER IS NEEDED` | one of them asks you something |
+| `‖ PAUSED` | you stopped it; type `continue` |
+| `■ STOPPED` | it ended in the middle, for example because the computer went off; type `continue` |
+| `✗ ERROR` | nobody could go on, for example because of a limit |
+| `✓ COMPLETED` | the result is there |
+
+The title of the terminal window says the same, and it beeps once when it stops running.
+
+**Your tasks.** `sabha ls` shows them with the last news first: ▲ needs you, ● running, ‖ paused, ■ stopped, ✗ error, ✓ completed. Choose with `↑↓`, type to search, `Enter` opens. `join`, `stop`, `approve` and `move` show the same list when you give no name; the others take the latest task in the folder.
 
 **Limits.** sabha asks each tool how much of its 5 hours and its week is used. That costs no tokens. Claude needs version 2.1.358 or newer for this.
 
@@ -117,7 +131,7 @@ Each completed, failed or interrupted turn counts as one run. Extra calls for a 
 | any text | everybody at work stops, reads it and goes on with it in mind; then the lead adjusts the plan |
 | `@codex why?` | the same for one member. One that is idle answers at once. If it asks a colleague for something, the lead gives that out as a task |
 | a long text, pasted | stays one message, shown as `[paste 1: 18 lines]` until you press Enter |
-| `ok` | approves the plan |
+| `ok`, `continue`, `done`, `looks good`, … | approves the plan. The lead also understands a yes in other words or languages; a question or a wish never counts as one. A costly level needs a plain yes or its name |
 | `stop` or `/stop` | stops the work |
 | `/quit` | leaves; the team goes on |
 | `/report` | the whole result, and the file it is saved in |

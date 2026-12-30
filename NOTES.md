@@ -21,6 +21,11 @@ Not tested yet: pasting in a real Windows or Linux terminal, and the MCP connect
 |---|---|
 | 0.5.0 | Asked for a "bike dealer", the team made a page for bicycles; the person meant motorbikes. What can mean two things is asked first |
 | 0.5.0 | One member fetched photos for five minutes in many short steps while the others waited; the limits counted only single commands, and Claude moved a command that ran out of time to the background and waited on. sabha times it itself for every member: 4 minutes for a step, 3 for all fetching of a turn, then it goes on with what it has |
+| next | A plan that waits for its approval looked like a team that had stopped, twice in real use. A frame asks for the approval now and says what to type, one label always tells the condition (running, your approval, your answer, paused, stopped, error, completed), a line shows how far the work is, and it beeps once |
+| next | sabha knew only four models of Claude, written into the code, and hid efforts it did not know (`ultra`). It asks every tool now, shows real names and what the default is, and `npm test` first brings `src/models.js` up to date and then checks every model with every effort |
+| next | Only a few exact words approved a plan. Many plain ones do now, and the lead understands the rest |
+| next | Gemini could be set to `max`, which none of its models knows, and was then out for the whole request. The team screen offers only what its models know, and `max` from the command line becomes `xhigh` |
+| next | "continue" at a plan was not taken as a yes: the lead planned again, gave the same work out a second time and waited again. It approves now, a changed plan replaces the old tasks, and the line at the bottom says that nothing runs yet |
 | next | A question of the team was sometimes shown without the line that says how to answer it, when the window looked just before the team's process ended |
 | 0.5.1 | A small model that was to build said after four seconds that it cannot edit, without trying: its earlier turns had only let it read. It is told once that it can write now, before somebody else gets the work |
 | 0.5.1 | `auto` could go to the largest models by itself. High and xhigh wait for the person's yes, with a warning at the plan; with `--yes` it never goes above mid |

@@ -39,10 +39,11 @@ const steps = {
   },
   'YOU ARE SECOND': () => /second doubt/.test(memory) && !/YOU: big/.test(memory) ? 'ASK>you Big or small?' : `PLAN>all kind:code +edit write out.txt for $uq\nFEAT>all photos: a big one of each bike\nDEC>all Photos: real ones, because ${me} is right\n---\nBetter spec of ${me}`,
   'YOU LEAD': () => {
+    if (/bring it to life/.test(input)) return 'GO>all';
     if (/has not started/.test(input)) return 'TASK>codex #1 kind:research redo the costs';
     if (/let gemini lead/.test(input)) return 'SET lead=gemini';
-    if (/a big one/.test(input)) return 'TALK>all a new page';
     if (/one more thing/.test(input)) return 'TASK>claude #7 kind:code +edit write out.txt';
+    if (/a big one/.test(input)) return 'TALK>all a new page';
     return 'SAY>you all is done\n---\nThe full answer';
   },
   'YOUR TASK': () => {

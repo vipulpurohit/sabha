@@ -6,7 +6,8 @@ import fs from 'node:fs';
 import path from 'node:path';
 import pkg from '../package.json' with { type: 'json' };
 import { baseline, usage } from './usage.js';
-import { ALL_LEVELS, atLevel, available, run, team, usual } from './agents.js';
+import { ALL_LEVELS, atLevel, available, LEVELS, run, team, usual } from './agents.js';
+import { KNOWN } from './models.js';
 import { insights, insightsText, request, saveReport } from './report.js';
 import { exactNames, KINDS, kindOf, mine, record, results, shared, table } from './scores.js';
 import { config, diary, dir, HOME, lock, post, read, readNote, unlock, writeLive, writeNote } from './store.js';
@@ -36,14 +37,15 @@ export const SETTINGS = {
 
 /** Where a session stands, from its log. */
 export function fold(events) {
-  const s = { step: 'wait', stepAt: 0, round: 0, wave: 0, set: {}, lead: null, tasks: new Map(), threads: {}, seen: {}, turns: {}, spoke: {}, out: {}, heard: 0, defs: {}, said: [], asked: null, aside: null, made: new Set(), goalAt: 0, question: null, decided: new Map(), line: [], final: null, asks: null, points: false, power: null, judged: null, agreed: null };
+  const s = { step: 'wait', stepAt: 0, round: 0, wave: 0, set: {}, lead: null, tasks: new Map(), threads: {}, seen: {}, turns: {}, spoke: {}, out: {}, heard: 0, defs: {}, said: [], asked: null, aside: null, made: new Set(), goalAt: 0, question: null, decided: new Map(), line: [], final: null, asks: null, points: false, power: null, judged: null, agreed: null, halt: null, path: [] };
   for (const e of events) {
     e.made?.forEach((f) => s.made.add(f));
     if (e.verb === 'START') Object.assign(s, { cwd: e.cwd, root: e.root, at: e.at });
     else if (e.verb === 'FOLDER') Object.assign(s, { cwd: e.cwd, root: e.root, threads: {}, made: new Set(e.brought) }); // some tools keep a conversation per folder, so all start anew from the log
     else if (e.verb === 'STEP') {
       Object.assign(s, { step: e.step, stepAt: e.n, round: e.round ?? 0, wave: e.wave ?? 0, heard: e.upto ?? s.heard });
-      Object.assign(s, { asks: e.asks ?? null, points: !!e.points });
+      Object.assign(s, { asks: e.asks ?? null, points: !!e.points, halt: null });
+      s.path = e.goal ? [e.step] : [...s.path, e.points ? 'judge' : e.step];     // the way of this request; judge: the weighing after the check
       if (['open', 'draft'].includes(e.step)) s.opened = true;           // open: before 0.4.0
       s.about = e.asked;
       s.begins = !!e.goal;
@@ -58,7 +60,8 @@ export function fold(events) {
       delete s.out[e.agent];
       s.turns[e.agent] = (s.turns[e.agent] ?? 0) + 1;
       if (s.step === 'finish' || (['draft', 'plan'].includes(s.step) && e.agent === s.lead)) s.heard = Math.max(s.heard, e.seen); // the lead has read what the person said
-    } else if (e.verb === 'OUT') s.out[e.agent] = e.text;
+    } else if (['STOP', 'ERROR'].includes(e.verb)) s.halt = e.verb;
+    else if (e.verb === 'OUT') s.out[e.agent] = e.text;
     else if (e.verb === 'HEARD') s.heard = e.upto;
     else if (e.verb === 'SET') {
       s.set[e.key] = e.value;
@@ -177,13 +180,21 @@ ${PACE}` : 'The result is made and nobody found anything to fix. Change nothing.
 ${seen ? `${seen}\n` : ''}Then report: SAY>you the result in one or two lines, then a line with --- and the full answer: what was made and where it is, what is made up,
 what you changed after the check, which points were left out and which were close calls, and what is not checked. Say only what is true.`;
 
+const AT_PLAN = `Nothing has started: the plan waits until YOU approve it. If YOU ask how it stands, say that. A TASK or TALK you write now replaces ALL tasks
+still to do, so write one only to change the plan, and then every task that should be done.
+`;
+const YES_IN_WORDS = `If the new message of YOU says in any words or language that the plan should start as it is, send only the line GO>all. A question, a doubt
+or a wish to change something is not that.
+`;
+const COSTLY = 'The plan proposes a costly level, so only YOU can start it, by naming the level.\n';
+
 /** For whatever comes after the first request: a wish, a question, a task that got stuck. */
-function planStep(s, members, { last, news, talk, lessons, size }) {
+function planStep(s, members, { last, news, talk, lessons, size, unstarted }) {
   const left = [...s.tasks.values()].filter((t) => t.status === 'todo');
   const state = [...s.tasks.values()].filter((t) => t.status !== 'dropped').map((t) => `#${t.id} ${t.to}: ${t.status}${t.passed === false && !t.closed ? ', the check found something to fix' : ''}`);
   const decided = [...s.decided.values()].map((d) => `- ${d.topic ? `${d.topic}: ` : ''}${d.text}`);
   return `YOU LEAD. ${s.wave ? 'Here is the update on the work.' : news ? 'There is a new message from YOU. If it is a new and bigger piece of work, take it through the whole team with TALK.' : ''}
-${s.about ? `In message ${s.about.n}, ${s.about.who} asked ${s.about.to} for something. ${s.about.to} has not started: if it should be done, give it out as a TASK now.\n` : ''}${lessons.length ? `Measured in the last round, so plan that it does not happen again:\n${lessons.map((l) => `- ${l}`).join('\n')}\n` : ''}${decided.length ? `Decided so far:\n${decided.join('\n')}\n` : ''}${state.length ? `Tasks: ${state.join('; ')}\n` : ''}${left.length ? 'Tasks still to do go on by themselves; cancel one with DROP #id reason.\n' : ''}${last ? 'This is the last turn for this request: finish with SAY.\n' : `Give work:
+${s.about ? `In message ${s.about.n}, ${s.about.who} asked ${s.about.to} for something. ${s.about.to} has not started: if it should be done, give it out as a TASK now.\n` : ''}${lessons.length ? `Measured in the last round, so plan that it does not happen again:\n${lessons.map((l) => `- ${l}`).join('\n')}\n` : ''}${decided.length ? `Decided so far:\n${decided.join('\n')}\n` : ''}${state.length ? `Tasks: ${state.join('; ')}\n` : ''}${unstarted ? AT_PLAN + (unstarted === 'plain' ? YES_IN_WORDS : COSTLY) : left.length ? 'Tasks still to do go on by themselves; cancel one with DROP #id reason.\n' : ''}${last ? 'This is the last turn for this request: finish with SAY.\n' : `Give work:
   PLAN>all what will be made, in one or two lines
   DEC>all topic: what is decided, and why      one line for each choice that shapes the result; the same topic again changes it
   TASK>id #1 kind:code +edit after:2 what to do, and how to tell that it is done
@@ -455,8 +466,17 @@ task at once. Change no files in this turn.`, { fallback: 'ANS', about: message 
   }
   const seen = () => (fs.existsSync(dir(id, 'notes', 'look.md')) ? readNote(id, 'look').trim() : '');
 
-  /** The lead's tasks get numbers of their own, so that a second plan cannot reuse #1. */
+  /** The person spoke at the plan instead of approving it. 'plain': the lead may take the words for a yes; for a costly level it may not. */
+  const unstarted = (s) => (atPlan(s) ? (proposal(s, cfg) ? 'costly' : 'plain') : '');
+  const atPlan = (s) => read(id).findLast((e) => e.verb === 'STEP' && e.n < s.stepAt)?.step === 'gate' && [...s.tasks.values()].some((t) => t.status === 'todo');
+
+  /** The lead's tasks get numbers of their own, so that a second plan cannot reuse #1. Tasks of a plan that was never approved give way to the new ones. */
   const number = (s, talk) => (lines) => {
+    const fresh = lines.filter((l) => l.verb === 'TASK');
+    const old = lines.some((l) => ['TASK', 'TALK'].includes(l.verb)) && unstarted(s) ? [...s.tasks.values()].filter((t) => t.status === 'todo') : [];
+    const whole = fresh.length === 1 && old.find((t) => t.whole);            // still the one piece of work, from the same spec
+    if (whole) Object.assign(fresh[0], { whole: true, ...(whole.see && !fresh[0].see ? { see: whole.see } : {}) });
+    lines = [...old.map((t) => ({ verb: 'DROP', to: 'all', task: t.id, text: 'replaced by the new plan' })), ...lines.filter((l) => l.verb !== 'DROP' || !old.some((t) => t.id === l.task))];
     let last = Math.max(0, ...[...s.tasks.keys()].map(Number).filter(Number.isFinite));
     const names = new Map();
     for (const l of lines) if (l.verb === 'TASK') names.set(l.task ?? Symbol('none'), String(++last));
@@ -566,7 +586,7 @@ task at once. Change no files in this turn.`, { fallback: 'ANS', about: message 
     const judged = wanted === 'auto' ? s.judged?.n : undefined;
     const tools = [...new Set([...members.values()].map((m) => m.cli))];
     if (s.power?.level === level && s.power.judged === judged && tools.every((c) => s.power.models[c])) return;
-    await Promise.all(tools.map(async (c) => { lists[c] ??= clis[c].effort === false ? null : await clis[c].models(clis[c].bin).catch(() => []); }));
+    await Promise.all(tools.map(async (c) => { lists[c] ??= clis[c].effort === false ? null : await clis[c].models(clis[c].bin).catch(() => KNOWN[c] ?? []); }));
     const at = (l) => Object.fromEntries(tools.map((c) => [c, lists[c] ? atLevel(l, lists[c]) : {}]));
     const who = (l) => [...team(setting(s, 'team', cfg), clis, at(l)).values()].map((m) => `${m.name} ${[m.model, m.level].filter(Boolean).join(' ') || 'as it is set'}`).join(', ');
     const reason = s.judged?.why ? ` (${s.judged.why.replace(/[.\s]+$/, '')})` : '';
@@ -681,10 +701,12 @@ task at once. Change no files in this turn.`, { fallback: 'ANS', about: message 
       } else if (s.step === 'plan') {
         const chief = lead(s);
         const final = s.wave >= WAVES;
-        const lines = await turn(chief, planStep(s, members, { last: final, news: s.fresh.length, talk, size: byTask && s.begins, lessons: s.begins ? insights(request(read(id), 1)).problems.slice(0, 3) : [] }), { fallback: 'SAY', shape: number(s, talk),
-          allowed: final ? ['SAY', 'ASK', 'FACT', 'DEC'] : [...(byTask && s.begins ? ['SIZE'] : []), 'PLAN', 'DEC', 'TASK', 'DROP', 'TALK', 'SAY', 'ASK', 'ANS', 'DEF', 'FACT', ...(s.fresh.length ? ['SET'] : [])] });
+        const yesInWords = s.fresh.at(-1)?.who === 'you' && unstarted(s) === 'plain';
+        const lines = await turn(chief, planStep(s, members, { last: final, news: s.fresh.length, talk, unstarted: unstarted(s), size: byTask && s.begins, lessons: s.begins ? insights(request(read(id), 1)).problems.slice(0, 3) : [] }), { fallback: 'SAY', shape: number(s, talk),
+          allowed: final ? ['SAY', 'ASK', 'FACT', 'DEC'] : [...(byTask && s.begins ? ['SIZE'] : []), 'PLAN', 'DEC', 'TASK', 'DROP', 'TALK', 'SAY', 'ASK', 'ANS', 'DEF', 'FACT', ...(yesInWords ? ['GO'] : []), ...(s.fresh.length ? ['SET'] : [])] });
         if (signal.aborted) return;
         if (!lines) continue;                                                 // the lead is out: the loop picks another
+        if (lines.length === 1 && lines[0].verb === 'GO') post(id, { who: 'you', verb: 'APPROVE', by: chief.id });
         await settle();
         const after = state();
         const todo = [...after.tasks.values()].filter((t) => t.status === 'todo');
@@ -710,13 +732,13 @@ task at once. Change no files in this turn.`, { fallback: 'ANS', about: message 
 export async function understand(text, clis, cfg, before = {}) {
   const lists = await Promise.all(Object.values(clis).map(async (c) => {
     const own = c.defaults?.() ?? {};
-    const models = await c.models(c.bin).catch(() => []);
+    const models = await c.models(c.bin).catch(() => KNOWN[c.cli] ?? []);
     return `- ${c.cli} (${c.name}): models ${models.flatMap((m) => (m.inName ? m.levels.map((l) => `${m.id}-${l}`) : [m.id])).join(', ') || 'unknown'}; its own setting is ${own.model ?? 'not known'}${own.level ? ` at ${own.level}` : ''}`;
   }));
   const prompt = `A person starts a team of AI tools and says in their own words who takes part and how the team works. Turn that into settings.
 AI tools here:
 ${lists.join('\n')}
-Levels of effort: low, medium, high, xhigh, max.
+Levels of effort: ${LEVELS.join(', ')}.
 Now: ${JSON.stringify({ team: usual(clis).join(','), ...cfg, agents: undefined, ...before })}
 The person said: ${JSON.stringify(text)}
 

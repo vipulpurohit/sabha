@@ -7,9 +7,14 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { HOME } from './store.js';
+import { KNOWN } from './models.js';
 
 const WIN = process.platform === 'win32';
-export const LEVELS = ['low', 'medium', 'high', 'xhigh', 'max'];
+const COMMON = ['low', 'medium', 'high', 'xhigh', 'max'];
+/** Every effort any tool offers, the least first. shortcut: an effort that is new since this version was built is not offered; the next build adds it */
+export const LEVELS = [...new Set([...COMMON, ...Object.values(KNOWN).flat().flatMap((m) => m.levels)])];
+/** The efforts a tool names. While building, scripts/models.js has to see new ones too. */
+const ordered = (names = []) => [...LEVELS.filter((l) => names.includes(l)), ...names.filter((l) => !LEVELS.includes(l))];
 const LOOK = 'Read,Glob,Grep,WebSearch,WebFetch';
 const short = (s, n = 90) => ((s = String(s ?? '').replace(/\s+/g, ' ').trim()).length > n ? s.slice(0, n - 1) + '…' : s);
 const file = (p) => (p ? path.basename(String(p)) : 'a file');
@@ -100,6 +105,19 @@ export function parseClaudeUsage(text, now = Date.now()) {
   const full = [secondary, primary].find((w) => w?.percent >= 100);
   const resetAt = (full ?? primary ?? secondary).resetAt;
   return { ...(primary ? { primary } : {}), ...(secondary ? { secondary } : {}), ...(resetAt ? { resetAt } : {}), observedAt: now, status: full ? 'limited' : 'ok' };
+}
+
+/** The models of Claude's own /model, which it gives to programs that start it. Costs no tokens: no message is sent. */
+async function claudeModels(bin) {
+  const args = ['-p', '--input-format', 'stream-json', '--output-format', 'stream-json', '--verbose', '--no-chrome', '--strict-mcp-config', '--no-session-persistence', '--settings', '{"disableAllHooks":true}'];
+  const ask = JSON.stringify({ type: 'control_request', request_id: 'models', request: { subtype: 'initialize' } });
+  for (const line of (await output(bin, args, `${ask}\n`)).split('\n')) {
+    try {
+      const { models } = JSON.parse(line).response.response;
+      if (models) return models;
+    } catch { /* another line */ }
+  }
+  throw new Error('Claude did not list its models');
 }
 
 /** Asks Claude itself how much is used, which costs no tokens. */
@@ -390,7 +408,17 @@ const claude = {
     return !uses.length ? call : { ...call, doing: doing(uses.at(-1).name, uses.at(-1).input), begins: uses.map((u) => ({ id: u.id, fetches: fetches(u.name, u.input) })) };
   },
   pollLimits: askClaudeLimits,
-  models: async () => [['opus', 'for most work'], ['fable', 'the largest one'], ['sonnet', 'faster, uses less'], ['haiku', 'the fastest, for simple work']].map(([id, about]) => ({ id, about, levels: LEVELS })), // its aliases; it has no command that lists models
+  models: async (bin) => (await claudeModels(bin)).filter((m) => m.value !== 'default')
+    .map((m) => ({ id: m.value, name: m.displayName, about: m.description, levels: ordered(m.supportedEffortLevels), ...(m.overflow ? { old: true } : {}) })),
+  async own(bin) {
+    let set = {};
+    try {
+      set = JSON.parse(fs.readFileSync(path.join(process.env.CLAUDE_CONFIG_DIR || path.join(os.homedir(), '.claude'), 'settings.json'), 'utf8'));
+    } catch { /* no settings */ }
+    const list = await claudeModels(bin);
+    const id = set.model ?? list.find((m) => m.value === 'default')?.resolvedModel;
+    return { model: list.find((m) => m.value !== 'default' && [m.value, m.resolvedModel].includes(id))?.value ?? id, level: set.effortLevel };
+  },
 };
 
 const codex = {
@@ -421,7 +449,8 @@ const codex = {
     return { model: get('model'), level: get('model_reasoning_effort') };
   },
   models: async (bin) => JSON.parse(await output(bin, ['debug', 'models'])).models.filter((m) => m.visibility === 'list')
-    .map((m) => ({ id: m.slug, about: m.description, levels: LEVELS.filter((l) => m.supported_reasoning_levels?.some((x) => x.effort === l)) })),
+    .map((m) => ({ id: m.slug, about: m.description, levels: ordered(m.supported_reasoning_levels?.map((x) => x.effort)) })),
+  own: async () => codex.defaults(),
   readLimits: (thread) => readCodexLimits(thread),
   pollLimits: askCodexLimits,
 };
@@ -436,7 +465,9 @@ const antigravity = {
     fs.writeFileSync(rules, JSON.stringify(antigravityRules(edit)));
     // Its model names end in a level (gemini-helium-high), and it refuses such a name together with another --effort
     const base = model?.replace(new RegExp(`-(${LEVELS.join('|')})$`), '');
-    const pick = !model ? (level ? ['--effort', level] : []) : ['--model', level && base !== model ? `${base}-${level === 'max' ? 'xhigh' : level}` : model];
+    const has = LEVELS.filter((l) => KNOWN.gemini.some((m) => m.levels.includes(l)));  // --effort takes max too, but none of its models does
+    const effort = level && has.length ? nearest(has, level) : level;
+    const pick = !model ? (effort ? ['--effort', effort] : []) : ['--model', effort && base !== model ? `${base}-${effort}` : model];
     return ['--print', '', '--input-format', 'stream-json', '--output-format', 'stream-json', '--sandbox', '--add-dir', notes, '--settings', rules,
       '--mode', edit ? 'auto' : 'plan', ...pick, ...(thread ? ['--conversation', thread] : [])];
   },
@@ -465,12 +496,17 @@ const antigravity = {
     }
     return [...found.values()].map((m) => ({ ...m, levels: LEVELS.filter((l) => m.levels.includes(l)) }));
   },
+  // Its list does not say which one it uses itself, but its refusal of an effort does. Without a message nothing is sent to the model.
+  own: (bin) => new Promise((resolve) => {
+    execFile(bin, ['--print', '', '--input-format', 'stream-json', '--output-format', 'stream-json', '--mode', 'plan', '--effort', 'max'], { timeout: 15_000, shell: WIN && /\.(cmd|bat)$/i.test(bin), windowsHide: true },
+      (e, out) => resolve({ model: /([\w.-]+) has no \\?"max\\?" effort/.exec(out)?.[1] })).stdin?.end();
+  }),
   pollLimits: (bin) => readAgyLimits(bin),
 };
 
 // Written from its documentation, not yet tried against a real one: it prints one JSON object at the end, so no live activity.
 const geminiCli = {
-  ...antigravity, running: false, effort: false, noSearch: false, pollLimits: undefined, bins: ['gemini'], install: 'npm install -g @google/gemini-cli', input: undefined, whole: true,
+  ...antigravity, running: false, effort: false, noSearch: false, own: undefined, pollLimits: undefined, bins: ['gemini'], install: 'npm install -g @google/gemini-cli', input: undefined, whole: true,
   args: ({ thread, edit, model }) => ['--output-format', 'json', '--approval-mode', edit ? 'auto_edit' : 'plan',
     ...(model ? ['--model', model] : []), ...(thread ? ['--resume', thread] : [])],
   read(e) {
@@ -499,16 +535,18 @@ export const POWERS = { low: ['small', 'low'], mid: ['usual', 'medium'], high: [
 /** own: each tool as it is set; auto: by how hard the task is; else the same level for all. */
 export const ALL_LEVELS = ['own', 'auto', ...Object.keys(POWERS)];
 // shortcut: goes by the words in each tool's own list of models, and leaves the model alone where it says nothing (Gemini); use a size once the tools tell one
-const SAYS = { small: /fastest|easier|simple|affordable/i, usual: /most work|everyday/i, large: /largest|most capable/i };
+const SAYS = { small: [/fastest/i, /easier|simple|affordable/i], usual: [/most work|everyday/i], large: [/largest|most capable|toughest/i] };  // the plainest words first
+/** The highest effort of a list that is not above the one asked for. */
+export const nearest = (list, level) => list.findLast((l) => LEVELS.indexOf(l) <= LEVELS.indexOf(level)) ?? list[0];
 
 /** What a level means for one tool, from its list of models. */
 export function atLevel(power, models = []) {
   const [size, effort] = POWERS[power];
-  const now = models.filter((m) => m.about && !/previous|legacy/i.test(m.about));
-  const like = (s) => now.find((m) => SAYS[s].test(m.about));
+  const now = models.filter((m) => m.about && !m.old && !/previous|legacy/i.test(m.about));
+  const like = (s) => SAYS[s].map((r) => now.find((m) => r.test(m.about))).find(Boolean);
   const model = like(size) ?? like('usual');
   const known = model?.levels ?? LEVELS.filter((l) => !models.length || models.some((m) => m.levels.includes(l)));
-  return { model: model?.id, level: known.findLast((l) => LEVELS.indexOf(l) <= LEVELS.indexOf(effort)) ?? known[0] };
+  return { model: model?.id, level: nearest(known, effort) };
 }
 const SPARE = [['■', 75], ['★', 179], ['✚', 168], ['◈', 80], ['▼', 107], ['◉', 209]];
 
@@ -664,7 +702,7 @@ export function customAgent(id, own) {
       };
     },
     ...(defaults ? { defaults } : {}),
-    models: async () => list.map((id) => ({ id, levels: own.levelArgs ? LEVELS : [] })),
+    models: async () => list.map((id) => ({ id, levels: own.levelArgs ? COMMON : [] })),
   };
 }
 
@@ -744,9 +782,9 @@ export function team(list, clis, power = {}) {
   return members;
 }
 
-const output = (bin, args) => new Promise((resolve, reject) => {
+const output = (bin, args, input) => new Promise((resolve, reject) => {
   const child = execFile(bin, args, { timeout: 10_000, maxBuffer: 1 << 26, shell: WIN && /\.(cmd|bat)$/i.test(bin), windowsHide: true }, (e, out) => (e ? reject(e) : resolve(out)));
-  child.stdin?.end();                                                       // Claude waits a while for more input otherwise
+  child.stdin?.end(input);                                                  // Claude waits a while for more input otherwise
 });
 
 function kill(child) {

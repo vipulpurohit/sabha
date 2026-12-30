@@ -144,6 +144,36 @@ describe('sabha', { concurrency: 4 }, () => {
     assert.equal(verbs(two.log(), 'TASK')[0].to, 'codex');
   });
 
+  test('words at the plan change it instead of doubling it, and "continue" approves it', async () => {
+    const c = computer(all);
+    await c.run('build me something', ...ORDER);
+    const [id] = c.ids();
+    await c.run('say', id, 'one more thing');
+    await c.until(() => verbs(c.log(), 'STEP').filter((e) => e.step === 'gate').length === 2, 'the changed plan');
+    assert.match(c.calls().at(-1).input, /Nothing has started: the plan waits until YOU approve it[^]*GO>all/);
+    assert.deepEqual(verbs(c.log(), 'DROP').map((e) => e.task), ['1']);
+    const [first, second] = verbs(c.log(), 'TASK');
+    assert.deepEqual([second.task, second.whole, second.see], ['2', true, first.see], 'the new task still has the spec');
+    await c.run('say', id, 'continue');
+    await c.until(() => c.log().at(-1).step === 'wait', 'the end');
+    assert.equal(c.calls().filter((x) => x.input.includes('YOUR TASK #')).length, 1, 'built once');
+
+    const words = computer(all);
+    await words.run('build me something', ...ORDER);
+    await words.run('say', words.ids()[0], 'bring it to life');
+    await words.until(() => words.log().at(-1).step === 'wait', 'the end');
+    assert.equal(verbs(words.log(), 'APPROVE')[0].by, 'codex', 'the lead understands a yes in other words');
+    assert.equal(verbs(words.log(), 'TASK').length, 1, 'and the plan stays as it is');
+    assert.match((await words.run('show')).out + (await words.run('join', words.ids()[0])).out, /approved the plan, as Codex understood your words/);
+
+    const other = computer(all);
+    await other.run('build me something', ...ORDER);
+    await other.run('say', other.ids()[0], 'a big one');
+    await other.until(() => verbs(other.log(), 'STEP').filter((e) => e.step === 'gate').length === 2, 'the new plan');
+    assert.deepEqual(steps(other).slice(4), ['plan', 'draft', 'improve', 'weigh', 'gate'], 'a new and bigger wish goes through the whole team');
+    assert.deepEqual([verbs(other.log(), 'DROP').length, verbs(other.log(), 'TASK').length], [1, 2]);
+  });
+
   test('what can mean two things is asked first, once, and the answer reaches the one who asked', async () => {
     const c = computer(all);
     const { out } = await c.run('build a bank page, second doubt', ...ORDER);
