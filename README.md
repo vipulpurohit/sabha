@@ -18,7 +18,7 @@ check the result and bring it to you.
 
 <a href="docs/images/demo.mp4"><img src="docs/images/demo.gif" width="440" alt="The demo: one prompt, then Codex drafts the plan, Gemini improves it, all three vote on every idea, the person types ok, Claude builds, all three check, and the finished kite game is played on a phone."></a>
 
-<sub>A real session, shortened: one prompt, one ok, about 12 minutes of work, one game. [Watch it larger](docs/images/demo.mp4)</sub>
+<sub>A real session, shortened: one prompt, one ok, about 12 minutes of work, one game. <b><a href="https://vipulpurohit.github.io/sabha/kite/">Play the game</a></b> &nbsp;•&nbsp; <a href="docs/images/demo.mp4">Watch it larger</a></sub>
 
 <br>
 
