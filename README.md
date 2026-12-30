@@ -16,6 +16,12 @@ check the result and bring it to you.
 
 <br>
 
+<a href="docs/images/demo.mp4"><img src="docs/images/demo.gif" width="440" alt="The demo: one prompt, then Codex drafts the plan, Gemini improves it, all three vote on every idea, the person types ok, Claude builds, all three check, and the finished kite game is played on a phone."></a>
+
+<sub>A real session, shortened: one prompt, one ok, about 12 minutes of work, one game. [Watch it larger](docs/images/demo.mp4)</sub>
+
+<br>
+
 <img src="docs/images/team.png" width="820" alt="sabha in a terminal: the request on a blue band, the level, the plan that Gemini drafted, and the plan as Claude improved it, with what it dropped and why.">
 
 <sub>A real session. The blue band is you, everything below it is the team.</sub>
