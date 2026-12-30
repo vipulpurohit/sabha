@@ -462,6 +462,7 @@ const antigravity = {
   args({ thread, edit, level, model, notes }) {
     const rules = path.join(HOME, `gemini-${edit ? 'edit' : 'read-only'}.json`);
     // It shares the MCP servers of the Gemini app, sabha's own among them, with which a member could approve a plan
+    fs.mkdirSync(path.dirname(rules), { recursive: true });                // sabha may never have run here
     fs.writeFileSync(rules, JSON.stringify(antigravityRules(edit)));
     // Its model names end in a level (gemini-helium-high), and it refuses such a name together with another --effort
     const base = model?.replace(new RegExp(`-(${LEVELS.join('|')})$`), '');
